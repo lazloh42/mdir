@@ -1,0 +1,384 @@
+//! Applies a theme to the window: title bar, menus, tab strips, column headers,
+//! file lists. Also the theme import/export dialogs.
+
+use crate::theme::{Colors, Mode, Theme, MAX_FILE};
+use std::cell::{Cell, RefCell};
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use windows::core::{w, Result, BOOL, HSTRING, PCWSTR, PWSTR};
+use windows::Win32::Foundation::*;
+use windows::Win32::Graphics::Dwm::*;
+use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::System::Com::*;
+use windows::Win32::System::Registry::*;
+use windows::Win32::UI::Controls::*;
+use windows::Win32::UI::HiDpi::GetDpiForSystem;
+use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
+use windows::Win32::UI::Shell::*;
+use windows::Win32::UI::WindowsAndMessaging::*;
+
+struct Brushes {
+    window: HBRUSH,
+    surface: HBRUSH,
+    accent: HBRUSH,
+    border: HBRUSH,
+}
+
+thread_local! {
+    static THEME: Cell<Theme> = Cell::new(Theme::default());
+    static COLORS: Cell<Colors> = const { Cell::new(crate::theme::LIGHT) };
+    static BRUSHES: RefCell<Option<Brushes>> = const { RefCell::new(None) };
+    static FONT: Cell<HFONT> = Cell::new(HFONT::default());
+}
+
+pub fn mode() -> Mode {
+    THEME.get().mode
+}
+
+fn scale(px: i32) -> i32 {
+    // SAFETY: no arguments, no side effects.
+    px * unsafe { GetDpiForSystem() } as i32 / 96
+}
+
+fn brush(pick: fn(&Brushes) -> HBRUSH) -> HBRUSH {
+    BRUSHES.with_borrow(|b| b.as_ref().map(pick).unwrap_or_default())
+}
+
+fn windows_is_dark() -> bool {
+    let (mut value, mut size) = (1u32, 4u32);
+    // SAFETY: `value` is a 4-byte buffer and `size` says so.
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            w!(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"),
+            w!("AppsUseLightTheme"),
+            RRF_RT_REG_DWORD,
+            None,
+            Some(&mut value as *mut _ as *mut _),
+            Some(&mut size),
+        )
+    };
+    status == ERROR_SUCCESS && value == 0
+}
+
+fn settings_file() -> Option<PathBuf> {
+    let base = std::env::var_os("APPDATA")?;
+    Some(PathBuf::from(base).join("ExplorerPanels").join("theme.txt"))
+}
+
+fn read_theme(path: &Path) -> std::result::Result<Theme, String> {
+    let mut text = String::new();
+    std::fs::File::open(path)
+        .and_then(|f| f.take(MAX_FILE + 1).read_to_string(&mut text))
+        .map_err(|e| e.to_string())?;
+    if text.len() as u64 > MAX_FILE {
+        return Err("That file is too large to be a theme.".into());
+    }
+    Theme::parse(&text)
+}
+
+/// Load the saved choice. A missing or damaged file means "auto".
+pub fn load(font: HFONT) {
+    FONT.set(font);
+    if let Some(theme) = settings_file().and_then(|p| read_theme(&p).ok()) {
+        THEME.set(theme);
+    }
+}
+
+fn save() {
+    if let Some(path) = settings_file() {
+        let theme = THEME.get();
+        let _ = path.parent().map(std::fs::create_dir_all);
+        let _ = std::fs::write(path, Theme::write(theme.mode, theme.custom));
+    }
+}
+
+pub fn set_mode(mode: Mode) {
+    THEME.set(Theme { mode, ..THEME.get() });
+    save();
+}
+
+/// Recolour the window frame and menus. Call again whenever the theme changes.
+pub fn apply_window(main: HWND, menu: HMENU) {
+    let c = THEME.get().colors(windows_is_dark());
+    COLORS.set(c);
+    // SAFETY: brushes are created here and deleted only after being replaced.
+    // Every pointer refers to a live local of the size given.
+    unsafe {
+        let new = Brushes {
+            window: CreateSolidBrush(COLORREF(c.window)),
+            surface: CreateSolidBrush(COLORREF(c.surface)),
+            accent: CreateSolidBrush(COLORREF(c.accent)),
+            border: CreateSolidBrush(COLORREF(c.border)),
+        };
+        let info = MENUINFO {
+            cbSize: size_of::<MENUINFO>() as u32,
+            fMask: MIM_BACKGROUND | MIM_APPLYTOSUBMENUS,
+            hbrBack: new.window,
+            ..Default::default()
+        };
+        let _ = SetMenuInfo(menu, &info);
+        if let Some(old) = BRUSHES.with_borrow_mut(|b| b.replace(new)) {
+            for b in [old.window, old.surface, old.accent, old.border] {
+                let _ = DeleteObject(b.into());
+            }
+        }
+        // Title bar. Caption colours need Windows 11; older versions ignore them.
+        let dark = BOOL::from(c.dark);
+        let attributes: [(DWMWINDOWATTRIBUTE, *const std::ffi::c_void); 3] = [
+            (DWMWA_USE_IMMERSIVE_DARK_MODE, &dark as *const _ as _),
+            (DWMWA_CAPTION_COLOR, &c.window as *const _ as _),
+            (DWMWA_TEXT_COLOR, &c.text as *const _ as _),
+        ];
+        for (name, value) in attributes {
+            let _ = DwmSetWindowAttribute(main, name, value, 4);
+        }
+        let _ = DrawMenuBar(main);
+        let _ = RedrawWindow(Some(main), None, None, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN);
+    }
+}
+
+fn is_class(hwnd: HWND, name: &str) -> bool {
+    let mut buffer = [0u16; 64];
+    // SAFETY: bounded by the buffer length.
+    let len = unsafe { GetClassNameW(hwnd, &mut buffer) } as usize;
+    String::from_utf16_lossy(&buffer[..len]).eq_ignore_ascii_case(name)
+}
+
+unsafe extern "system" fn style_list(hwnd: HWND, _: LPARAM) -> BOOL {
+    if is_class(hwnd, "SysListView32") {
+        let c = COLORS.get();
+        let theme = if c.dark { w!("DarkMode_Explorer") } else { w!("Explorer") };
+        // SAFETY: `hwnd` is a list view that Windows just enumerated.
+        unsafe {
+            let _ = SetWindowTheme(hwnd, theme, None);
+            let send = |msg, value: isize| SendMessageW(hwnd, msg, None, Some(LPARAM(value)));
+            send(LVM_SETBKCOLOR, c.surface as isize);
+            send(LVM_SETTEXTBKCOLOR, c.surface as isize);
+            send(LVM_SETTEXTCOLOR, c.text as isize);
+            let header = HWND(send(LVM_GETHEADER, 0).0 as *mut _);
+            if !header.is_invalid() {
+                subclass(header);
+            }
+            let _ = InvalidateRect(Some(hwnd), None, true);
+        }
+    }
+    true.into()
+}
+
+/// Colour the file list inside a tab's host window.
+pub fn apply_view(host: HWND) {
+    // SAFETY: the callback only touches windows it is handed.
+    let _ = unsafe { EnumChildWindows(Some(host), Some(style_list), LPARAM(0)) };
+}
+
+/// Take over painting of a tab strip or column header.
+pub fn subclass(hwnd: HWND) {
+    // SAFETY: repeating this with the same id is harmless.
+    let _ = unsafe { SetWindowSubclass(hwnd, Some(paint_proc), 1, 0) };
+}
+
+fn draw_text(dc: HDC, text: &[u16], mut rect: RECT, flags: DRAW_TEXT_FORMAT) {
+    let mut text = text.to_vec();
+    if !text.is_empty() {
+        // SAFETY: the slice and rectangle are live locals.
+        unsafe { DrawTextW(dc, &mut text, &mut rect, flags | DT_SINGLELINE | DT_VCENTER) };
+    }
+}
+
+/// Paint a tab strip or a list column header: both are a row of captioned boxes.
+fn paint_strip(hwnd: HWND, dc: HDC) {
+    let c = COLORS.get();
+    let tabs = is_class(hwnd, "SysTabControl32");
+    // SAFETY: each message gets a pointer to a live local of the matching type.
+    unsafe {
+        let send = |msg, wparam: usize, lparam: isize| {
+            SendMessageW(hwnd, msg, Some(WPARAM(wparam)), Some(LPARAM(lparam))).0
+        };
+        let mut all = RECT::default();
+        let _ = GetClientRect(hwnd, &mut all);
+        FillRect(dc, &all, brush(|b| b.window));
+        let font = SelectObject(dc, FONT.get().into());
+        SetBkMode(dc, TRANSPARENT);
+        SetTextColor(dc, COLORREF(c.text));
+        let count = send(if tabs { TCM_GETITEMCOUNT } else { HDM_GETITEMCOUNT }, 0, 0).max(0);
+        let selected = if tabs { send(TCM_GETCURSEL, 0, 0) } else { -1 };
+        for i in 0..count {
+            let mut rect = RECT::default();
+            let mut text = [0u16; 260];
+            let mut arrow = "";
+            if tabs {
+                send(TCM_GETITEMRECT, i as usize, &mut rect as *mut _ as isize);
+                let mut item = TCITEMW {
+                    mask: TCIF_TEXT,
+                    pszText: PWSTR(text.as_mut_ptr()),
+                    cchTextMax: text.len() as i32,
+                    ..Default::default()
+                };
+                send(TCM_GETITEMW, i as usize, &mut item as *mut _ as isize);
+            } else {
+                send(HDM_GETITEMRECT, i as usize, &mut rect as *mut _ as isize);
+                let mut item = HDITEMW {
+                    mask: HDI_TEXT | HDI_FORMAT,
+                    pszText: PWSTR(text.as_mut_ptr()),
+                    cchTextMax: text.len() as i32,
+                    ..Default::default()
+                };
+                send(HDM_GETITEMW, i as usize, &mut item as *mut _ as isize);
+                if item.fmt.0 & HDF_SORTUP.0 != 0 {
+                    arrow = " \u{25B2}";
+                } else if item.fmt.0 & HDF_SORTDOWN.0 != 0 {
+                    arrow = " \u{25BC}";
+                }
+            }
+            let active = i == selected;
+            FillRect(dc, &rect, brush(|b| b.border));
+            let inner = RECT { left: rect.left, top: rect.top, right: rect.right - 1, bottom: rect.bottom - 1 };
+            FillRect(dc, &inner, if active || !tabs { brush(|b| b.surface) } else { brush(|b| b.window) });
+            if active {
+                let mark = RECT { top: inner.bottom - scale(3), ..inner };
+                FillRect(dc, &mark, brush(|b| b.accent));
+            }
+            let len = text.iter().position(|&u| u == 0).unwrap_or(0);
+            let mut caption = text[..len].to_vec();
+            caption.extend(arrow.encode_utf16());
+            let area = RECT { left: inner.left + scale(6), right: inner.right - scale(4), ..inner };
+            draw_text(dc, &caption, area, DT_END_ELLIPSIS | DT_NOPREFIX);
+        }
+        SelectObject(dc, font);
+    }
+}
+
+unsafe extern "system" fn paint_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    _: usize,
+    _: usize,
+) -> LRESULT {
+    // SAFETY: standard paint handling on the window Windows passed in.
+    unsafe {
+        match msg {
+            WM_PAINT => {
+                let mut paint = PAINTSTRUCT::default();
+                let dc = BeginPaint(hwnd, &mut paint);
+                paint_strip(hwnd, dc);
+                let _ = EndPaint(hwnd, &paint);
+                LRESULT(0)
+            }
+            WM_ERASEBKGND => LRESULT(1),
+            WM_NCDESTROY => {
+                let _ = RemoveWindowSubclass(hwnd, Some(paint_proc), 1);
+                DefSubclassProc(hwnd, msg, wparam, lparam)
+            }
+            _ => DefSubclassProc(hwnd, msg, wparam, lparam),
+        }
+    }
+}
+
+/// Fill the window background.
+pub fn erase(hwnd: HWND, dc: HDC) {
+    let mut rect = RECT::default();
+    // SAFETY: `rect` is a valid out pointer; the DC came with the message.
+    unsafe {
+        let _ = GetClientRect(hwnd, &mut rect);
+        FillRect(dc, &rect, brush(|b| b.window));
+    }
+}
+
+/// Colours for the address bar and tab hosts; returns the background brush.
+pub fn control_color(dc: HDC) -> LRESULT {
+    let c = COLORS.get();
+    // SAFETY: the DC came with the message.
+    unsafe {
+        SetTextColor(dc, COLORREF(c.text));
+        SetBkColor(dc, COLORREF(c.surface));
+    }
+    LRESULT(brush(|b| b.surface).0 as isize)
+}
+
+/// Size an owner-drawn menu item.
+pub fn measure_menu(item: &mut MEASUREITEMSTRUCT, label: &[u16], on_bar: bool) {
+    // SAFETY: the screen DC is released before returning.
+    unsafe {
+        let dc = GetDC(None);
+        let font = SelectObject(dc, FONT.get().into());
+        let mut size = SIZE::default();
+        let _ = GetTextExtentPoint32W(dc, label, &mut size);
+        SelectObject(dc, font);
+        ReleaseDC(None, dc);
+        item.itemWidth = (size.cx + scale(if on_bar { 8 } else { 48 })) as u32;
+        item.itemHeight = (size.cy + scale(8)) as u32;
+    }
+}
+
+/// Paint an owner-drawn menu item. A tab in the label starts the shortcut text.
+pub fn draw_menu(item: &DRAWITEMSTRUCT, label: &[u16], on_bar: bool) {
+    let c = COLORS.get();
+    let has = |flag: ODS_FLAGS| item.itemState.0 & flag.0 != 0;
+    let hot = has(ODS_SELECTED) || has(ODS_HOTLIGHT);
+    // SAFETY: the DC and rectangle came with the message.
+    unsafe {
+        FillRect(item.hDC, &item.rcItem, if hot { brush(|b| b.accent) } else { brush(|b| b.window) });
+        let font = SelectObject(item.hDC, FONT.get().into());
+        SetBkMode(item.hDC, TRANSPARENT);
+        SetTextColor(item.hDC, COLORREF(if hot { 0x00FF_FFFF } else { c.text }));
+        let mut parts = label.split(|&u| u == 9);
+        let pad = scale(if on_bar { 4 } else { 24 });
+        let area = RECT { left: item.rcItem.left + pad, right: item.rcItem.right - scale(10), ..item.rcItem };
+        draw_text(item.hDC, parts.next().unwrap_or_default(), area, DT_LEFT);
+        draw_text(item.hDC, parts.next().unwrap_or_default(), area, DT_RIGHT);
+        if has(ODS_CHECKED) {
+            let dot = RECT { left: item.rcItem.left + scale(8), ..item.rcItem };
+            draw_text(item.hDC, &[0x2022], dot, DT_LEFT);
+        }
+        SelectObject(item.hDC, font);
+    }
+}
+
+fn pick(owner: HWND, save_as: bool) -> Result<PathBuf> {
+    let filter = [COMDLG_FILTERSPEC { pszName: w!("Theme files (*.theme)"), pszSpec: w!("*.theme") }];
+    // SAFETY: COM is initialised; the returned string is freed exactly once.
+    unsafe {
+        let dialog: IFileDialog = if save_as {
+            CoCreateInstance(&FileSaveDialog, None, CLSCTX_INPROC_SERVER)?
+        } else {
+            CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)?
+        };
+        dialog.SetFileTypes(&filter)?;
+        dialog.SetDefaultExtension(w!("theme"))?;
+        dialog.SetOptions(dialog.GetOptions()? | FOS_FORCEFILESYSTEM)?;
+        dialog.Show(Some(owner))?;
+        let raw = dialog.GetResult()?.GetDisplayName(SIGDN_FILESYSPATH)?;
+        let path = HSTRING::from_wide(raw.as_wide());
+        CoTaskMemFree(Some(raw.0 as *const _));
+        Ok(PathBuf::from(path.to_os_string()))
+    }
+}
+
+fn warn(owner: HWND, text: &str) {
+    let text = HSTRING::from(text);
+    // SAFETY: the HSTRING outlives the call.
+    unsafe { MessageBoxW(Some(owner), PCWSTR(text.as_ptr()), w!("Theme"), MB_ICONWARNING) };
+}
+
+/// Ask for a `.theme` file and switch to it.
+pub fn import(owner: HWND) -> Result<()> {
+    match read_theme(&pick(owner, false)?) {
+        Ok(theme) => {
+            THEME.set(Theme { mode: Mode::Custom, custom: theme.custom });
+            save();
+        }
+        Err(message) => warn(owner, &message),
+    }
+    Ok(())
+}
+
+/// Save the colours currently on screen as a `.theme` file.
+pub fn export(owner: HWND) -> Result<()> {
+    if let Err(e) = std::fs::write(pick(owner, true)?, Theme::write(Mode::Custom, COLORS.get())) {
+        warn(owner, &e.to_string());
+    }
+    Ok(())
+}
