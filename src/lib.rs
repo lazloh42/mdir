@@ -389,6 +389,33 @@ fn command(id: u16) -> Result<()> {
     Ok(())
 }
 
+/// Double-click on a tab closes it; on the empty strip beside the tabs, opens one.
+fn tab_double_click(screen: POINT) {
+    let a = app();
+    for (p, panel) in a.panels.iter().enumerate().take(LAYOUTS[a.layout].len()) {
+        let mut rect = RECT::default();
+        let mut point = screen;
+        // SAFETY: valid out pointers and our own control.
+        let inside = unsafe {
+            GetWindowRect(panel.strip, &mut rect).is_ok()
+                && PtInRect(&rect, screen).as_bool()
+                && ScreenToClient(panel.strip, &mut point).as_bool()
+        };
+        if !inside {
+            continue;
+        }
+        update(|a| a.focus = p);
+        let mut hit = TCHITTESTINFO { pt: point, ..Default::default() };
+        let index = send(panel.strip, TCM_HITTEST, 0, &mut hit as *mut _ as isize);
+        if index < 0 {
+            report(command(NEW_TAB));
+        } else if index as usize == app().panels[p].active {
+            close_tab(p);
+        }
+        return;
+    }
+}
+
 /// Report a failure. A cancelled operation is not worth a message.
 fn report(result: Result<()>) {
     if let Err(e) = result {
@@ -498,6 +525,7 @@ pub fn run() -> Result<()> {
 
         let instance: HINSTANCE = GetModuleHandleW(None)?.into();
         let class = WNDCLASSW {
+            style: CS_DBLCLKS, // the empty part of a tab strip clicks through to us
             lpfnWndProc: Some(wndproc),
             hInstance: instance,
             hCursor: LoadCursorW(None, IDC_ARROW)?,
@@ -566,6 +594,12 @@ pub fn run() -> Result<()> {
                 DispatchMessageW(&msg);
                 continue;
             };
+            if msg.message == WM_LBUTTONDBLCLK
+                && (msg.hwnd == main || a.panels.iter().any(|p| p.strip == msg.hwnd))
+            {
+                tab_double_click(msg.pt);
+                continue;
+            }
             if msg.message == WM_KEYDOWN && msg.hwnd == panel.address && msg.wParam.0 == VK_RETURN.0 as usize {
                 report(go_to_address(a.focus));
                 continue;
