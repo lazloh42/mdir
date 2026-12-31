@@ -1,0 +1,12 @@
+; Solarized Dark
+dark=true
+window=#002B36
+surface=#073642
+text=#EEE8D5
+accent=#268BD2
+border=#586E75
+folders=#B58900
+files.exe,msi,bat,cmd,ps1=#FF6F6B
+files.zip,7z,rar,gz=#D670D6
+files.png,jpg,jpeg,gif,bmp,webp=#9DC100
+files.rs,toml,c,cpp,h,py,js,ts=#3FC1C9

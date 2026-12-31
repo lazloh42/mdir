@@ -1,8 +1,9 @@
 //! Applies a theme to the window: title bar, menus, tab strips, column headers,
 //! file lists. Also the theme import/export dialogs.
 
-use crate::theme::{Colors, Mode, Theme, MAX_FILE};
+use crate::theme::{Colors, Mode, Theme, BUILT_IN, MAX_FILE};
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use windows::core::{w, Interface, Result, BOOL, HSTRING, PCWSTR, PWSTR};
@@ -13,7 +14,8 @@ use windows::Win32::System::Com::*;
 use windows::Win32::System::Registry::*;
 use windows::Win32::UI::Controls::*;
 use windows::Win32::UI::HiDpi::GetDpiForSystem;
-use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
+use windows::Win32::System::SystemServices::{SFGAO_FOLDER, SFGAO_STREAM};
+use windows::Win32::UI::Shell::Common::{COMDLG_FILTERSPEC, ITEMIDLIST};
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
@@ -28,14 +30,30 @@ struct Brushes {
 }
 
 thread_local! {
-    static THEME: Cell<Theme> = Cell::new(Theme::default());
+    static THEME: RefCell<Theme> = RefCell::default();
+    /// The folder view behind each file view window, for looking up names.
+    static VIEWS: RefCell<HashMap<usize, IFolderView>> = RefCell::default();
     static COLORS: Cell<Colors> = const { Cell::new(crate::theme::LIGHT) };
     static BRUSHES: RefCell<Option<Brushes>> = const { RefCell::new(None) };
     static FONT: Cell<HFONT> = Cell::new(HFONT::default());
 }
 
 pub fn mode() -> Mode {
-    THEME.get().mode
+    THEME.with_borrow(|t| t.mode)
+}
+
+/// Is built-in theme `index` the one in use?
+pub fn is_preset(index: usize) -> bool {
+    let preset = BUILT_IN.get(index).and_then(|(_, text)| Theme::parse(text).ok());
+    preset.is_some_and(|p| THEME.with_borrow(|t| *t == p))
+}
+
+/// Switch to built-in theme `index`.
+pub fn set_preset(index: usize) {
+    if let Some(Ok(theme)) = BUILT_IN.get(index).map(|(_, text)| Theme::parse(text)) {
+        THEME.set(theme);
+        save();
+    }
 }
 
 fn scale(px: i32) -> i32 {
@@ -90,20 +108,20 @@ pub fn load(font: HFONT) {
 
 fn save() {
     if let Some(path) = settings_file() {
-        let theme = THEME.get();
         let _ = path.parent().map(std::fs::create_dir_all);
-        let _ = std::fs::write(path, Theme::write(theme.mode, theme.custom));
+        let _ = std::fs::write(path, THEME.with_borrow(Theme::write));
     }
 }
 
 pub fn set_mode(mode: Mode) {
-    THEME.set(Theme { mode, ..THEME.get() });
+    THEME.with_borrow_mut(|t| t.mode = mode);
     save();
 }
 
 /// Recolour the window frame and menus. Call again whenever the theme changes.
 pub fn apply_window(main: HWND, menu: HMENU) {
-    let c = THEME.get().colors(windows_is_dark());
+    let dark = windows_is_dark();
+    let c = THEME.with_borrow(|t| t.colors(dark));
     COLORS.set(c);
     // SAFETY: brushes are created here and deleted only after being replaced.
     // Every pointer refers to a live local of the size given.
@@ -205,6 +223,15 @@ unsafe extern "system" fn list_proc(
         if msg == WM_PAINT && SendMessageW(hwnd, LVM_GETSELECTEDCOLUMN, None, None).0 >= 0 {
             DefSubclassProc(hwnd, LVM_SETSELECTEDCOLUMN, WPARAM(usize::MAX), LPARAM(0));
         }
+        // A new folder can create its column header late: take it over then.
+        if msg == WM_PAINT {
+            let header = HWND(SendMessageW(hwnd, LVM_GETHEADER, None, None).0 as *mut _);
+            if !header.is_invalid()
+                && !GetWindowSubclass(header, Some(paint_proc), 1, None).as_bool()
+            {
+                subclass(header);
+            }
+        }
         let result = DefSubclassProc(hwnd, msg, wparam, lparam);
         if msg == WM_PAINT && COLORS.get().dark {
             paint_groups(hwnd);
@@ -273,10 +300,92 @@ pub fn apply_view(host: HWND) {
     let _ = unsafe { EnumChildWindows(Some(host), Some(style_list), LPARAM(0)) };
 }
 
+/// Name of the entry at `index`, with its extension, and whether it is a folder.
+fn entry(view: &IFolderView, index: usize) -> Result<(String, bool)> {
+    // SAFETY: COM calls on a live view. The item ID and the name are each
+    // freed exactly once.
+    unsafe {
+        let folder: IShellFolder = view.GetFolder()?;
+        let item: *mut ITEMIDLIST = view.Item(index as i32)?;
+        let mut flags = SFGAO_FOLDER.0 | SFGAO_STREAM.0;
+        let _ = folder.GetAttributesOf(&[item as *const _], &mut flags);
+        let mut ret = Default::default();
+        let found = folder.GetDisplayNameOf(item, SHGDNF(SHGDN_INFOLDER.0 | SHGDN_FORPARSING.0), &mut ret);
+        let mut raw = PWSTR::null();
+        let text = found.and_then(|()| StrRetToStrW(&mut ret, Some(item), &mut raw));
+        CoTaskMemFree(Some(item as *const _));
+        text?;
+        let name = String::from_utf16_lossy(raw.as_wide());
+        CoTaskMemFree(Some(raw.0 as *const _));
+        // Zip files report as folders that are also streams; treat them as files.
+        let is_folder = flags & SFGAO_FOLDER.0 != 0 && flags & SFGAO_STREAM.0 == 0;
+        Ok((name, is_folder))
+    }
+}
+
+/// The list asks its parent (the file view) how to draw each row. Listen in so
+/// rows can be coloured by file type.
+pub fn watch_view(view: &IShellView) {
+    // SAFETY: asking a live view for its window, then subclassing that window.
+    unsafe {
+        let (Ok(window), Ok(folder_view)) = (view.GetWindow(), view.cast::<IFolderView>()) else {
+            return;
+        };
+        VIEWS.with_borrow_mut(|v| v.insert(window.0 as usize, folder_view));
+        let _ = SetWindowSubclass(window, Some(view_proc), 3, 0);
+        apply_view(window);
+    }
+}
+
+unsafe extern "system" fn view_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    _: usize,
+    _: usize,
+) -> LRESULT {
+    // SAFETY: forwarding the message for the window Windows passed in. For
+    // NM_CUSTOMDRAW from a list view, lparam points to an NMLVCUSTOMDRAW.
+    unsafe {
+        let mut result = DefSubclassProc(hwnd, msg, wparam, lparam);
+        if msg == WM_NCDESTROY {
+            let gone = VIEWS.with_borrow_mut(|v| v.remove(&(hwnd.0 as usize)));
+            drop(gone);
+            let _ = RemoveWindowSubclass(hwnd, Some(view_proc), 3);
+        } else if msg == WM_NOTIFY {
+            let header = &*(lparam.0 as *const NMHDR);
+            if header.code == NM_CUSTOMDRAW && is_class(header.hwndFrom, "SysListView32") {
+                let draw = &mut *(lparam.0 as *mut NMLVCUSTOMDRAW);
+                if draw.nmcd.dwDrawStage == CDDS_PREPAINT {
+                    if THEME.with_borrow(Theme::has_file_colors) {
+                        result.0 |= CDRF_NOTIFYITEMDRAW as isize;
+                    }
+                } else if draw.nmcd.dwDrawStage == CDDS_ITEMPREPAINT {
+                    let view = VIEWS.with_borrow(|v| v.get(&(hwnd.0 as usize)).cloned());
+                    let found = view.and_then(|v| entry(&v, draw.nmcd.dwItemSpec).ok());
+                    let color = found.and_then(|(name, folder)| {
+                        THEME.with_borrow(|t| t.color_for(&name, folder))
+                    });
+                    if let Some(color) = color {
+                        draw.clrText = COLORREF(color);
+                        result.0 |= CDRF_NEWFONT as isize;
+                    }
+                }
+            }
+        }
+        result
+    }
+}
+
 /// Take over painting of a tab strip or column header.
 pub fn subclass(hwnd: HWND) {
     // SAFETY: repeating this with the same id is harmless.
-    let _ = unsafe { SetWindowSubclass(hwnd, Some(paint_proc), 1, 0) };
+    unsafe {
+        let _ = SetWindowSubclass(hwnd, Some(paint_proc), 1, 0);
+        // It may already have painted itself in the standard colours.
+        let _ = InvalidateRect(Some(hwnd), None, true);
+    }
 }
 
 fn draw_text(dc: HDC, text: &[u16], mut rect: RECT, flags: DRAW_TEXT_FORMAT) {
@@ -468,7 +577,7 @@ fn warn(owner: HWND, text: &str) {
 pub fn import(owner: HWND) -> Result<()> {
     match read_theme(&pick(owner, false)?) {
         Ok(theme) => {
-            THEME.set(Theme { mode: Mode::Custom, custom: theme.custom });
+            THEME.set(Theme { mode: Mode::Custom, ..theme });
             save();
         }
         Err(message) => warn(owner, &message),
@@ -478,7 +587,12 @@ pub fn import(owner: HWND) -> Result<()> {
 
 /// Save the colours currently on screen as a `.theme` file.
 pub fn export(owner: HWND) -> Result<()> {
-    if let Err(e) = std::fs::write(pick(owner, true)?, Theme::write(Mode::Custom, COLORS.get())) {
+    let mut theme = THEME.with_borrow(Theme::clone);
+    if theme.mode != Mode::Custom {
+        (theme.folders, theme.files) = (None, Vec::new());
+    }
+    (theme.mode, theme.custom) = (Mode::Custom, COLORS.get());
+    if let Err(e) = std::fs::write(pick(owner, true)?, theme.write()) {
         warn(owner, &e.to_string());
     }
     Ok(())

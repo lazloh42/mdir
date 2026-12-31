@@ -1,0 +1,12 @@
+; Paper, a warm light theme
+dark=false
+window=#EDE6D6
+surface=#FBF7EC
+text=#33302A
+accent=#9A5B2E
+border=#CFC5AE
+folders=#7A4A12
+files.exe,msi,bat,cmd,ps1=#A3231F
+files.zip,7z,rar,gz=#7B2D8E
+files.png,jpg,jpeg,gif,bmp,webp=#2F6B1F
+files.rs,toml,c,cpp,h,py,js,ts=#1F5C99

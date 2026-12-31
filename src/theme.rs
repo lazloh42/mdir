@@ -4,6 +4,14 @@
 /// Theme files are tiny; anything larger is rejected on import.
 pub const MAX_FILE: u64 = 4096;
 
+/// Themes built into the program: (menu name, file contents).
+/// To add one, put a `.theme` file in the `themes` folder and add a line here.
+pub const BUILT_IN: &[(&str, &str)] = &[
+    ("Solarized Dark", include_str!("../themes/solarized-dark.theme")),
+    ("Nord", include_str!("../themes/nord.theme")),
+    ("Paper", include_str!("../themes/paper.theme")),
+];
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Mode {
     Auto,
@@ -45,15 +53,19 @@ pub const DARK: Colors = Colors {
     border: rgb(0x454545),
 };
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Theme {
     pub mode: Mode,
     pub custom: Colors,
+    /// Text colour for folders, if the theme sets one.
+    pub folders: Option<u32>,
+    /// (lower-case extension, text colour).
+    pub files: Vec<(String, u32)>,
 }
 
 impl Default for Theme {
     fn default() -> Self {
-        Theme { mode: Mode::Auto, custom: DARK }
+        Theme { mode: Mode::Auto, custom: DARK, folders: None, files: Vec::new() }
     }
 }
 
@@ -69,9 +81,27 @@ impl Theme {
         }
     }
 
+    /// The text colour for one entry. File colours belong to custom themes.
+    pub fn color_for(&self, name: &str, is_folder: bool) -> Option<u32> {
+        if self.mode != Mode::Custom {
+            return None;
+        }
+        if is_folder {
+            return self.folders;
+        }
+        let (_, ext) = name.rsplit_once('.')?;
+        let ext = ext.to_lowercase();
+        self.files.iter().find(|(e, _)| *e == ext).map(|&(_, c)| c)
+    }
+
+    /// Does any entry get its own colour?
+    pub fn has_file_colors(&self) -> bool {
+        self.mode == Mode::Custom && (self.folders.is_some() || !self.files.is_empty())
+    }
+
     /// Parse `key=value` lines. Unknown keys and bad values are errors.
     pub fn parse(text: &str) -> Result<Theme, String> {
-        let mut theme = Theme { mode: Mode::Custom, custom: DARK };
+        let mut theme = Theme { mode: Mode::Custom, ..Theme::default() };
         for (number, line) in text.trim_start_matches('\u{feff}').lines().enumerate() {
             let line = line.trim();
             if line.is_empty() || line.starts_with(';') {
@@ -97,6 +127,17 @@ impl Theme {
                 "text" => c.text = color(value).ok_or_else(bad)?,
                 "accent" => c.accent = color(value).ok_or_else(bad)?,
                 "border" => c.border = color(value).ok_or_else(bad)?,
+                "folders" => theme.folders = Some(color(value).ok_or_else(bad)?),
+                key if key.starts_with("files.") => {
+                    let colour = color(value).ok_or_else(bad)?;
+                    for ext in key["files.".len()..].split(',') {
+                        let ext = ext.trim().trim_start_matches('.').to_lowercase();
+                        if ext.is_empty() {
+                            return Err(bad());
+                        }
+                        theme.files.push((ext, colour));
+                    }
+                }
                 _ => return Err(bad()),
             }
         }
@@ -104,18 +145,28 @@ impl Theme {
     }
 
     /// Write a theme in the format `parse` reads.
-    pub fn write(mode: Mode, c: Colors) -> String {
-        let mode = match mode {
+    pub fn write(&self) -> String {
+        let c = self.custom;
+        let mode = match self.mode {
             Mode::Auto => "auto",
             Mode::Light => "light",
             Mode::Dark => "dark",
             Mode::Custom => "custom",
         };
-        format!(
+        let mut out = format!(
             "; Explorer Panels theme. Colours are #RRGGBB.\r\nmode={mode}\r\ndark={}\r\n\
              window=#{:06X}\r\nsurface=#{:06X}\r\ntext=#{:06X}\r\naccent=#{:06X}\r\nborder=#{:06X}\r\n",
             c.dark, rgb(c.window), rgb(c.surface), rgb(c.text), rgb(c.accent), rgb(c.border),
-        )
+        );
+        if let Some(folders) = self.folders {
+            out += &format!("folders=#{:06X}\r\n", rgb(folders));
+        }
+        // Extensions that share a colour go on one line.
+        for group in self.files.chunk_by(|a, b| a.1 == b.1) {
+            let names: Vec<&str> = group.iter().map(|(e, _)| e.as_str()).collect();
+            out += &format!("files.{}=#{:06X}\r\n", names.join(","), rgb(group[0].1));
+        }
+        out
     }
 }
 
@@ -133,8 +184,19 @@ mod tests {
 
     #[test]
     fn round_trip() {
-        let t = Theme::parse(&Theme::write(Mode::Custom, LIGHT)).unwrap();
-        assert_eq!((t.mode, t.custom), (Mode::Custom, LIGHT));
+        for (name, text) in BUILT_IN {
+            let t = Theme::parse(text).expect(name);
+            assert_eq!(Theme::parse(&t.write()).unwrap(), t);
+        }
+    }
+
+    #[test]
+    fn file_colours() {
+        let t = Theme::parse("folders=#000001\nfiles.rs,.TOML=#000002").unwrap();
+        assert_eq!(t.color_for("src", true), t.folders);
+        assert_eq!(t.color_for("Cargo.toml", false), Some(0x020000));
+        assert_eq!(t.color_for("MAIN.RS", false), Some(0x020000));
+        assert_eq!(t.color_for("rs", false), None);
     }
 
     #[test]

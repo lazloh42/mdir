@@ -1,0 +1,12 @@
+; Nord
+dark=true
+window=#2E3440
+surface=#3B4252
+text=#ECEFF4
+accent=#5E81AC
+border=#4C566A
+folders=#88C0D0
+files.exe,msi,bat,cmd,ps1=#E5959D
+files.zip,7z,rar,gz=#C9A6C4
+files.png,jpg,jpeg,gif,bmp,webp=#A3BE8C
+files.rs,toml,c,cpp,h,py,js,ts=#EBCB8B

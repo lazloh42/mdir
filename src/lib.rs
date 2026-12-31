@@ -51,13 +51,15 @@ const THEME_DARK: u16 = 22;
 const THEME_CUSTOM: u16 = 23;
 const THEME_IMPORT: u16 = 24;
 const THEME_EXPORT: u16 = 25;
+/// Built-in themes are numbered from here.
+const THEME_PRESET: u16 = 30;
 
 /// Theme menu entries (no keyboard shortcuts).
 const THEMES: [(u16, PCWSTR); 6] = [
     (THEME_AUTO, w!("Auto (follow Windows)")),
     (THEME_LIGHT, w!("Light")),
     (THEME_DARK, w!("Dark")),
-    (THEME_CUSTOM, w!("Custom (last imported)")),
+    (THEME_CUSTOM, w!("Custom")),
     (THEME_IMPORT, w!("Import theme...")),
     (THEME_EXPORT, w!("Export theme...")),
 ];
@@ -66,7 +68,11 @@ const THEMES: [(u16, PCWSTR); 6] = [
 const BAR: u16 = 100;
 const TITLES: [PCWSTR; 3] = [w!("&Layout"), w!("&Commands"), w!("&Theme")];
 
-fn menu_label(id: usize) -> &'static [u16] {
+fn menu_label(id: usize) -> Vec<u16> {
+    let preset = id.checked_sub(THEME_PRESET as usize).and_then(|i| theme::BUILT_IN.get(i));
+    if let Some((name, _)) = preset {
+        return name.encode_utf16().collect();
+    }
     let text = COMMANDS
         .iter()
         .map(|&(i, label, ..)| (i, label))
@@ -75,7 +81,7 @@ fn menu_label(id: usize) -> &'static [u16] {
         .find(|&(i, _)| i as usize == id)
         .map_or(w!(""), |(_, label)| label);
     // SAFETY: every label is a static, NUL-terminated literal.
-    unsafe { std::slice::from_raw_parts(text.0, text.len()) }
+    unsafe { text.as_wide() }.to_vec()
 }
 
 /// One table drives both the menu and the keyboard shortcuts.
@@ -185,9 +191,8 @@ impl IExplorerBrowserEvents_Impl for Events_Impl {
     }
     fn OnViewCreated(&self, view: Ref<'_, IShellView>) -> Result<()> {
         // Style the list as soon as it exists, even in a panel that is hidden.
-        // SAFETY: asking a live view for its window.
-        if let Some(Ok(window)) = view.as_ref().map(|v| unsafe { v.GetWindow() }) {
-            skin::apply_view(window);
+        if let Some(view) = view.as_ref() {
+            skin::watch_view(view);
         }
         Ok(())
     }
@@ -314,6 +319,10 @@ fn close_tab(p: usize) {
 fn refresh(id: usize) {
     for panel in app().panels {
         let Some(i) = panel.tabs.iter().position(|t| t.id == id) else { continue };
+        // SAFETY: asking a live browser for its view.
+        if let Ok(view) = unsafe { panel.tabs[i].browser.GetCurrentView::<IShellView>() } {
+            skin::watch_view(&view);
+        }
         skin::apply_view(panel.tabs[i].host);
         let Ok(pidl) = Pidl::current(&panel.tabs[i].browser) else { return };
         if let Ok(name) = pidl.name(SIGDN_NORMALDISPLAY) {
@@ -339,7 +348,10 @@ fn retheme() {
         Mode::Dark => THEME_DARK,
         Mode::Custom => THEME_CUSTOM,
     };
-    for id in THEME_AUTO..=THEME_CUSTOM {
+    let presets = THEME_PRESET..THEME_PRESET + theme::BUILT_IN.len() as u16;
+    let preset = presets.clone().find(|id| skin::is_preset((id - THEME_PRESET) as usize));
+    let checked = preset.unwrap_or(checked);
+    for id in (THEME_AUTO..=THEME_CUSTOM).chain(presets) {
         let state = if id == checked { MF_CHECKED } else { MF_UNCHECKED };
         // SAFETY: our own menu.
         unsafe { CheckMenuItem(menu, id as u32, (MF_BYCOMMAND | state).0) };
@@ -463,6 +475,10 @@ fn command(id: u16) -> Result<()> {
             retheme();
         }
         THEME_EXPORT => skin::export(a.main)?,
+        THEME_PRESET.. => {
+            skin::set_preset((id - THEME_PRESET) as usize);
+            retheme();
+        }
         _ => {}
     }
     Ok(())
@@ -522,13 +538,13 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
             // SAFETY: for WM_MEASUREITEM, lparam points to a MEASUREITEMSTRUCT.
             let item = unsafe { &mut *(lparam.0 as *mut MEASUREITEMSTRUCT) };
             let label = menu_label(item.itemData);
-            skin::measure_menu(item, label, item.itemData >= BAR as usize);
+            skin::measure_menu(item, &label, item.itemData >= BAR as usize);
             return LRESULT(1);
         }
         WM_DRAWITEM => {
             // SAFETY: for WM_DRAWITEM, lparam points to a DRAWITEMSTRUCT.
             let item = unsafe { &*(lparam.0 as *const DRAWITEMSTRUCT) };
-            skin::draw_menu(item, menu_label(item.itemData), item.itemData >= BAR as usize);
+            skin::draw_menu(item, &menu_label(item.itemData), item.itemData >= BAR as usize);
             return LRESULT(1);
         }
         WM_NAVIGATED => refresh(wparam.0),
@@ -605,6 +621,10 @@ fn create_menu() -> Result<(HMENU, HACCEL)> {
         let ids = COMMANDS.map(|c| (usize::from(c.0 >= 5), c.0));
         for (menu, id) in ids.into_iter().chain(THEMES.map(|t| (2, t.0))) {
             AppendMenuW(popups[menu], MF_OWNERDRAW, id as usize, data(id))?;
+        }
+        AppendMenuW(popups[2], MF_SEPARATOR, 0, None)?;
+        for id in (THEME_PRESET..).take(theme::BUILT_IN.len()) {
+            AppendMenuW(popups[2], MF_OWNERDRAW, id as usize, data(id))?;
         }
         for (popup, id) in popups.into_iter().zip(BAR..) {
             AppendMenuW(bar, MF_POPUP | MF_OWNERDRAW, popup.0 as usize, data(id))?;
@@ -703,6 +723,11 @@ pub fn run() -> Result<()> {
                 && (msg.hwnd == main || a.panels.iter().any(|p| p.strip == msg.hwnd))
             {
                 tab_double_click(msg.pt);
+                continue;
+            }
+            // Double-click in the address bar selects all of it, not just a word.
+            if msg.message == WM_LBUTTONDBLCLK && a.panels.iter().any(|p| p.address == msg.hwnd) {
+                send(msg.hwnd, EM_SETSEL, 0, -1);
                 continue;
             }
             if msg.message == WM_KEYDOWN && msg.hwnd == panel.address && msg.wParam.0 == VK_RETURN.0 as usize {
