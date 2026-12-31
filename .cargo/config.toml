@@ -1,0 +1,8 @@
+# Compiler and linker hardening for 64-bit MSVC builds.
+[target.x86_64-pc-windows-msvc]
+rustflags = [
+    "-C", "control-flow-guard",              # Control Flow Guard
+    "-C", "target-feature=+crt-static",      # no VC++ runtime DLL needed
+    "-C", "link-arg=/CETCOMPAT",             # hardware shadow stack
+    "-C", "link-arg=/DEPENDENTLOADFLAG:0x800", # imported DLLs from System32 only
+]
