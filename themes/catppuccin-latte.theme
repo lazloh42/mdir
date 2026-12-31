@@ -1,0 +1,23 @@
+; Colours from Catppuccin (MIT)
+dark=false
+window=#E6E9EF
+surface=#EFF1F5
+text=#4C4F69
+accent=#1E66F5
+border=#BCC0CC
+; directories
+folders=#9A6100
+; images
+files.jpg,jpeg,png,gif,bmp,webp,heic,svg,tif,tiff,ico=#2F7D20
+; videos
+files.mp4,mkv,avi,mov,wmv,webm,m4v,flv=#8839EF
+; music
+files.mp3,wav,flac,aac,m4a,ogg,wma,opus=#11757A
+; documents
+files.txt,md,pdf,doc,docx,xls,xlsx,ppt,pptx,csv,rtf,odt=#1E66F5
+; archives
+files.zip,7z,rar,gz,tar,xz,bz2,iso,cab=#B84A00
+; programs
+files.exe,msi,bat,cmd,ps1,com,scr,vbs=#D20F39
+; code
+files.rs,toml,c,cpp,h,cs,py,js,ts,java,go,html,css,json,xml,yml,yaml,sh=#A8468E

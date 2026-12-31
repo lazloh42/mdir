@@ -1,0 +1,23 @@
+; Colours from Atom One Dark, GitHub Inc. (MIT)
+dark=true
+window=#21252B
+surface=#282C34
+text=#ABB2BF
+accent=#528BFF
+border=#3E4451
+; directories
+folders=#E5C07B
+; images
+files.jpg,jpeg,png,gif,bmp,webp,heic,svg,tif,tiff,ico=#98C379
+; videos
+files.mp4,mkv,avi,mov,wmv,webm,m4v,flv=#C678DD
+; music
+files.mp3,wav,flac,aac,m4a,ogg,wma,opus=#56B6C2
+; documents
+files.txt,md,pdf,doc,docx,xls,xlsx,ppt,pptx,csv,rtf,odt=#61AFEF
+; archives
+files.zip,7z,rar,gz,tar,xz,bz2,iso,cab=#D19A66
+; programs
+files.exe,msi,bat,cmd,ps1,com,scr,vbs=#E06C75
+; code
+files.rs,toml,c,cpp,h,cs,py,js,ts,java,go,html,css,json,xml,yml,yaml,sh=#DCDFE4

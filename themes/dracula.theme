@@ -1,0 +1,23 @@
+; Colours from Dracula Theme (MIT)
+dark=true
+window=#21222C
+surface=#282A36
+text=#F8F8F2
+accent=#6272A4
+border=#44475A
+; directories
+folders=#F1FA8C
+; images
+files.jpg,jpeg,png,gif,bmp,webp,heic,svg,tif,tiff,ico=#50FA7B
+; videos
+files.mp4,mkv,avi,mov,wmv,webm,m4v,flv=#BD93F9
+; music
+files.mp3,wav,flac,aac,m4a,ogg,wma,opus=#8BE9FD
+; documents
+files.txt,md,pdf,doc,docx,xls,xlsx,ppt,pptx,csv,rtf,odt=#F8F8F2
+; archives
+files.zip,7z,rar,gz,tar,xz,bz2,iso,cab=#FF79C6
+; programs
+files.exe,msi,bat,cmd,ps1,com,scr,vbs=#FF5555
+; code
+files.rs,toml,c,cpp,h,cs,py,js,ts,java,go,html,css,json,xml,yml,yaml,sh=#FFB86C

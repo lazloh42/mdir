@@ -10,6 +10,15 @@ pub const BUILT_IN: &[(&str, &str)] = &[
     ("Solarized Dark", include_str!("../themes/solarized-dark.theme")),
     ("Nord", include_str!("../themes/nord.theme")),
     ("Paper", include_str!("../themes/paper.theme")),
+    ("Solarized Light", include_str!("../themes/solarized-light.theme")),
+    ("Dracula", include_str!("../themes/dracula.theme")),
+    ("Gruvbox Dark", include_str!("../themes/gruvbox-dark.theme")),
+    ("Gruvbox Light", include_str!("../themes/gruvbox-light.theme")),
+    ("One Dark", include_str!("../themes/one-dark.theme")),
+    ("Catppuccin Mocha", include_str!("../themes/catppuccin-mocha.theme")),
+    ("Catppuccin Latte", include_str!("../themes/catppuccin-latte.theme")),
+    ("Tokyo Night", include_str!("../themes/tokyo-night.theme")),
+    ("Example", include_str!("../themes/example.theme")),
 ];
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -187,6 +196,18 @@ mod tests {
         for (name, text) in BUILT_IN {
             let t = Theme::parse(text).expect(name);
             assert_eq!(Theme::parse(&t.write()).unwrap(), t);
+        }
+    }
+
+    #[test]
+    fn built_in_themes_fit_and_list_each_extension_once() {
+        for (name, text) in BUILT_IN {
+            assert!(text.len() as u64 <= MAX_FILE, "{name}");
+            let t = Theme::parse(text).expect(name);
+            let mut seen = std::collections::HashSet::new();
+            for (ext, _) in &t.files {
+                assert!(seen.insert(ext), "{name}: {ext}");
+            }
         }
     }
 

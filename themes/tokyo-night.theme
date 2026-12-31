@@ -1,0 +1,23 @@
+; Colours from Tokyo Night by enkia (MIT)
+dark=true
+window=#16161E
+surface=#1A1B26
+text=#C0CAF5
+accent=#7AA2F7
+border=#3B4261
+; directories
+folders=#E0AF68
+; images
+files.jpg,jpeg,png,gif,bmp,webp,heic,svg,tif,tiff,ico=#9ECE6A
+; videos
+files.mp4,mkv,avi,mov,wmv,webm,m4v,flv=#BB9AF7
+; music
+files.mp3,wav,flac,aac,m4a,ogg,wma,opus=#7DCFFF
+; documents
+files.txt,md,pdf,doc,docx,xls,xlsx,ppt,pptx,csv,rtf,odt=#7AA2F7
+; archives
+files.zip,7z,rar,gz,tar,xz,bz2,iso,cab=#FF9E64
+; programs
+files.exe,msi,bat,cmd,ps1,com,scr,vbs=#F7768E
+; code
+files.rs,toml,c,cpp,h,cs,py,js,ts,java,go,html,css,json,xml,yml,yaml,sh=#73DACA

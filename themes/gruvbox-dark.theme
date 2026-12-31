@@ -1,0 +1,23 @@
+; Colours from Gruvbox by Pavel Pertsev (MIT/X11)
+dark=true
+window=#1D2021
+surface=#282828
+text=#EBDBB2
+accent=#458588
+border=#504945
+; directories
+folders=#FABD2F
+; images
+files.jpg,jpeg,png,gif,bmp,webp,heic,svg,tif,tiff,ico=#B8BB26
+; videos
+files.mp4,mkv,avi,mov,wmv,webm,m4v,flv=#D3869B
+; music
+files.mp3,wav,flac,aac,m4a,ogg,wma,opus=#8EC07C
+; documents
+files.txt,md,pdf,doc,docx,xls,xlsx,ppt,pptx,csv,rtf,odt=#83A598
+; archives
+files.zip,7z,rar,gz,tar,xz,bz2,iso,cab=#FE8019
+; programs
+files.exe,msi,bat,cmd,ps1,com,scr,vbs=#FB4934
+; code
+files.rs,toml,c,cpp,h,cs,py,js,ts,java,go,html,css,json,xml,yml,yaml,sh=#D5C4A1

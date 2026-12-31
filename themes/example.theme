@@ -1,0 +1,29 @@
+; Example theme: copy this file and change the colours.
+; Colours are #RRGGBB. Lines starting with ; are comments.
+; window = frame, menus, tab strips    surface = file list, address bar
+; text = anything without its own rule  accent = active tab, menu highlight
+; folders = directories                 files.a,b,c = those extensions
+; List each extension once: the first match wins.
+mode=custom
+dark=true
+window=#202020
+surface=#2B2B2B
+text=#F0F0F0
+accent=#2F6FB0
+border=#454545
+; directories
+folders=#FFD866
+; images
+files.jpg,jpeg,png,gif,bmp,webp,heic,svg,tif,tiff,ico=#A9DC76
+; videos
+files.mp4,mkv,avi,mov,wmv,webm,m4v,flv=#C39BF5
+; music
+files.mp3,wav,flac,aac,m4a,ogg,wma,opus=#78DCE8
+; documents
+files.txt,md,pdf,doc,docx,xls,xlsx,ppt,pptx,csv,rtf,odt=#8FB8FF
+; archives
+files.zip,7z,rar,gz,tar,xz,bz2,iso,cab=#FC9867
+; programs
+files.exe,msi,bat,cmd,ps1,com,scr,vbs=#FF6B7F
+; code
+files.rs,toml,c,cpp,h,cs,py,js,ts,java,go,html,css,json,xml,yml,yaml,sh=#B5C7D3

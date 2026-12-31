@@ -1,0 +1,23 @@
+; Colours from Solarized by Ethan Schoonover (MIT)
+dark=false
+window=#EEE8D5
+surface=#FDF6E3
+text=#073642
+accent=#268BD2
+border=#93A1A1
+; directories
+folders=#8A6A00
+; images
+files.jpg,jpeg,png,gif,bmp,webp,heic,svg,tif,tiff,ico=#5C7300
+; videos
+files.mp4,mkv,avi,mov,wmv,webm,m4v,flv=#6C71C4
+; music
+files.mp3,wav,flac,aac,m4a,ogg,wma,opus=#1F7A73
+; documents
+files.txt,md,pdf,doc,docx,xls,xlsx,ppt,pptx,csv,rtf,odt=#1F6FA8
+; archives
+files.zip,7z,rar,gz,tar,xz,bz2,iso,cab=#D33682
+; programs
+files.exe,msi,bat,cmd,ps1,com,scr,vbs=#DC322F
+; code
+files.rs,toml,c,cpp,h,cs,py,js,ts,java,go,html,css,json,xml,yml,yaml,sh=#CB4B16
