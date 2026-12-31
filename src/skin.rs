@@ -152,10 +152,13 @@ unsafe extern "system" fn style_list(hwnd: HWND, _: LPARAM) -> BOOL {
         // SAFETY: `hwnd` is a list view that Windows just enumerated.
         unsafe {
             let _ = SetWindowTheme(hwnd, theme, None);
+            let _ = SetWindowSubclass(hwnd, Some(list_proc), 2, 0);
             let send = |msg, value: isize| SendMessageW(hwnd, msg, None, Some(LPARAM(value)));
             send(LVM_SETBKCOLOR, c.surface as isize);
             send(LVM_SETTEXTBKCOLOR, c.surface as isize);
             send(LVM_SETTEXTCOLOR, c.text as isize);
+            // Clear the sorted-column highlight (list_proc turns this into "none").
+            send(LVM_SETSELECTEDCOLUMN, 0);
             let header = HWND(send(LVM_GETHEADER, 0).0 as *mut _);
             if !header.is_invalid() {
                 subclass(header);
@@ -164,6 +167,26 @@ unsafe extern "system" fn style_list(hwnd: HWND, _: LPARAM) -> BOOL {
         }
     }
     true.into()
+}
+
+/// Windows tints the sorted column with a light colour that hides themed text,
+/// and sets it again after each sort. Turn every such request into "no column".
+unsafe extern "system" fn list_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    _: usize,
+    _: usize,
+) -> LRESULT {
+    let wparam = if msg == LVM_SETSELECTEDCOLUMN { WPARAM(usize::MAX) } else { wparam };
+    // SAFETY: forwarding the message for the window Windows passed in.
+    unsafe {
+        if msg == WM_NCDESTROY {
+            let _ = RemoveWindowSubclass(hwnd, Some(list_proc), 2);
+        }
+        DefSubclassProc(hwnd, msg, wparam, lparam)
+    }
 }
 
 /// Colour the file list inside a tab's host window.
