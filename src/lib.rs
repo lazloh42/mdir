@@ -5,8 +5,12 @@
 #![cfg(windows)]
 #![deny(unsafe_op_in_unsafe_fn)]
 
+mod skin;
+mod theme;
+use theme::Mode;
+
 use std::cell::{Cell, RefCell};
-use windows::core::{implement, w, Ref, Result, HSTRING, PCWSTR, PWSTR};
+use windows::core::{implement, w, Interface, Ref, Result, HSTRING, PCWSTR, PWSTR};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::Com::*;
@@ -41,6 +45,38 @@ const FORWARD: u16 = 13;
 const UP: u16 = 14;
 const ADDRESS: u16 = 15;
 const COPY_NEXT: u16 = 16;
+const THEME_AUTO: u16 = 20;
+const THEME_LIGHT: u16 = 21;
+const THEME_DARK: u16 = 22;
+const THEME_CUSTOM: u16 = 23;
+const THEME_IMPORT: u16 = 24;
+const THEME_EXPORT: u16 = 25;
+
+/// Theme menu entries (no keyboard shortcuts).
+const THEMES: [(u16, PCWSTR); 6] = [
+    (THEME_AUTO, w!("Auto (follow Windows)")),
+    (THEME_LIGHT, w!("Light")),
+    (THEME_DARK, w!("Dark")),
+    (THEME_CUSTOM, w!("Custom (last imported)")),
+    (THEME_IMPORT, w!("Import theme...")),
+    (THEME_EXPORT, w!("Export theme...")),
+];
+
+/// Menu bar titles, numbered from `BAR`.
+const BAR: u16 = 100;
+const TITLES: [PCWSTR; 3] = [w!("&Layout"), w!("&Commands"), w!("&Theme")];
+
+fn menu_label(id: usize) -> &'static [u16] {
+    let text = COMMANDS
+        .iter()
+        .map(|&(i, label, ..)| (i, label))
+        .chain(THEMES)
+        .chain((BAR..).zip(TITLES))
+        .find(|&(i, _)| i as usize == id)
+        .map_or(w!(""), |(_, label)| label);
+    // SAFETY: every label is a static, NUL-terminated literal.
+    unsafe { std::slice::from_raw_parts(text.0, text.len()) }
+}
 
 /// One table drives both the menu and the keyboard shortcuts.
 const COMMANDS: [(u16, PCWSTR, ACCEL_VIRT_FLAGS, u16); 12] = [
@@ -207,6 +243,11 @@ fn add_tab(p: usize, folder: &Pidl) -> Result<()> {
         let browser: IExplorerBrowser = CoCreateInstance(&ExplorerBrowser, None, CLSCTX_INPROC_SERVER)?;
         let settings = FOLDERSETTINGS { ViewMode: FVM_DETAILS.0 as u32, fFlags: 0 };
         browser.Initialize(host, &RECT::default(), Some(&settings))?;
+        // The classic list view can be recoloured; the newer items view cannot.
+        // If this is unavailable the view still works, just without theme colours.
+        if let Ok(options) = browser.cast::<IFolderViewOptions>() {
+            let _ = options.SetFolderViewOptions(FVO_VISTALAYOUT, FVO_VISTALAYOUT);
+        }
         let events: IExplorerBrowserEvents = Events { main: a.main, tab: id }.into();
         let cookie = browser.Advise(&events)?;
         Tab { id, host, browser, cookie }
@@ -268,6 +309,7 @@ fn close_tab(p: usize) {
 fn refresh(id: usize) {
     for panel in app().panels {
         let Some(i) = panel.tabs.iter().position(|t| t.id == id) else { continue };
+        skin::apply_view(panel.tabs[i].host);
         let Ok(pidl) = Pidl::current(&panel.tabs[i].browser) else { return };
         if let Ok(name) = pidl.name(SIGDN_NORMALDISPLAY) {
             set_tab_text(panel.strip, i, &name, false);
@@ -279,6 +321,26 @@ fn refresh(id: usize) {
             }
         }
     }
+}
+
+/// Redraw everything in the current theme.
+fn retheme() {
+    let a = app();
+    // SAFETY: reading our own window's menu.
+    let menu = unsafe { GetMenu(a.main) };
+    let checked = match skin::mode() {
+        Mode::Auto => THEME_AUTO,
+        Mode::Light => THEME_LIGHT,
+        Mode::Dark => THEME_DARK,
+        Mode::Custom => THEME_CUSTOM,
+    };
+    for id in THEME_AUTO..=THEME_CUSTOM {
+        let state = if id == checked { MF_CHECKED } else { MF_UNCHECKED };
+        // SAFETY: our own menu.
+        unsafe { CheckMenuItem(menu, id as u32, (MF_BYCOMMAND | state).0) };
+    }
+    skin::apply_window(a.main, menu);
+    a.panels.iter().flat_map(|p| &p.tabs).for_each(|t| skin::apply_view(t.host));
 }
 
 /// Position every control to match the chosen layout.
@@ -384,6 +446,16 @@ fn command(id: u16) -> Result<()> {
             let _ = unsafe { SetFocus(Some(panel.address)) };
         }
         COPY_NEXT => copy_to_next(p)?,
+        THEME_AUTO..=THEME_CUSTOM => {
+            let modes = [Mode::Auto, Mode::Light, Mode::Dark, Mode::Custom];
+            skin::set_mode(modes[(id - THEME_AUTO) as usize]);
+            retheme();
+        }
+        THEME_IMPORT => {
+            skin::import(a.main)?;
+            retheme();
+        }
+        THEME_EXPORT => skin::export(a.main)?,
         _ => {}
     }
     Ok(())
@@ -433,6 +505,25 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
         WM_SIZE if ready => layout(),
         WM_COMMAND if ready && lparam.0 == 0 => report(command(wparam.0 as u16)),
         WM_SETFOCUS if ready => focus_view(),
+        WM_SETTINGCHANGE if ready && skin::mode() == Mode::Auto => retheme(),
+        WM_ERASEBKGND => {
+            skin::erase(hwnd, HDC(wparam.0 as *mut _));
+            return LRESULT(1);
+        }
+        WM_CTLCOLOREDIT | WM_CTLCOLORSTATIC => return skin::control_color(HDC(wparam.0 as *mut _)),
+        WM_MEASUREITEM => {
+            // SAFETY: for WM_MEASUREITEM, lparam points to a MEASUREITEMSTRUCT.
+            let item = unsafe { &mut *(lparam.0 as *mut MEASUREITEMSTRUCT) };
+            let label = menu_label(item.itemData);
+            skin::measure_menu(item, label, item.itemData >= BAR as usize);
+            return LRESULT(1);
+        }
+        WM_DRAWITEM => {
+            // SAFETY: for WM_DRAWITEM, lparam points to a DRAWITEMSTRUCT.
+            let item = unsafe { &*(lparam.0 as *const DRAWITEMSTRUCT) };
+            skin::draw_menu(item, menu_label(item.itemData), item.itemData >= BAR as usize);
+            return LRESULT(1);
+        }
         WM_NAVIGATED => refresh(wparam.0),
         WM_NOTIFY => {
             // SAFETY: for WM_NOTIFY, lparam points to an NMHDR sent by our control.
@@ -497,15 +588,20 @@ fn harden() {
 }
 
 fn create_menu() -> Result<(HMENU, HACCEL)> {
-    // SAFETY: menu strings are static; the accelerator slice is copied by Windows.
+    // SAFETY: owner-drawn items carry a number, not a pointer; Windows copies
+    // the accelerator slice.
     unsafe {
         let bar = CreateMenu()?;
-        let (view, go) = (CreatePopupMenu()?, CreatePopupMenu()?);
-        for (id, label, ..) in COMMANDS {
-            AppendMenuW(if id < 5 { view } else { go }, MF_STRING, id as usize, label)?;
+        let popups = [CreatePopupMenu()?, CreatePopupMenu()?, CreatePopupMenu()?];
+        // An owner-drawn item's "string" argument is just an integer we get back.
+        let data = |id: u16| PCWSTR(id as usize as *const u16);
+        let ids = COMMANDS.map(|c| (usize::from(c.0 >= 5), c.0));
+        for (menu, id) in ids.into_iter().chain(THEMES.map(|t| (2, t.0))) {
+            AppendMenuW(popups[menu], MF_OWNERDRAW, id as usize, data(id))?;
         }
-        AppendMenuW(bar, MF_POPUP, view.0 as usize, w!("&Layout"))?;
-        AppendMenuW(bar, MF_POPUP, go.0 as usize, w!("&Commands"))?;
+        for (popup, id) in popups.into_iter().zip(BAR..) {
+            AppendMenuW(bar, MF_POPUP | MF_OWNERDRAW, popup.0 as usize, data(id))?;
+        }
         let keys = COMMANDS.map(|(id, _, flags, key)| ACCEL { fVirt: flags | FVIRTKEY, key, cmd: id });
         Ok((bar, CreateAcceleratorTableW(&keys)?))
     }
@@ -529,7 +625,6 @@ pub fn run() -> Result<()> {
             lpfnWndProc: Some(wndproc),
             hInstance: instance,
             hCursor: LoadCursorW(None, IDC_ARROW)?,
-            hbrBackground: HBRUSH((COLOR_BTNFACE.0 + 1) as usize as *mut _),
             lpszClassName: w!("ExplorerPanels"),
             ..Default::default()
         };
@@ -538,7 +633,7 @@ pub fn run() -> Result<()> {
         let main = CreateWindowExW(
             WINDOW_EX_STYLE(0),
             class.lpszClassName,
-            w!("Explorer Panels"),
+            &HSTRING::from(concat!("Explorer Panels ", env!("CARGO_PKG_VERSION"))),
             WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
             CW_USEDEFAULT, CW_USEDEFAULT, scale(1200), scale(800),
             None,
@@ -558,6 +653,7 @@ pub fn run() -> Result<()> {
             Default::default(),
         )?;
         let font = CreateFontIndirectW(&metrics.lfMessageFont);
+        skin::load(font);
 
         let mut panels = Vec::new();
         for _ in 0..4 {
@@ -566,6 +662,7 @@ pub fn run() -> Result<()> {
             for control in [strip, address] {
                 send(control, WM_SETFONT, font.0 as usize, 1);
             }
+            skin::subclass(strip);
             panels.push(Panel { strip, address, ..Default::default() });
         }
         update(|a| *a = App { main, panels, layout: 0, focus: 0 });
@@ -573,6 +670,7 @@ pub fn run() -> Result<()> {
         for p in 0..4 {
             add_tab(p, &home)?;
         }
+        retheme();
         let _ = ShowWindow(main, SW_SHOW);
         layout();
 

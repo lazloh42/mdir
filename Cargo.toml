@@ -1,6 +1,6 @@
 [package]
 name = "explorer_panels"
-version = "0.1.0"
+version = "0.3.0"
 edition = "2021"
 
 [features]
@@ -27,6 +27,8 @@ features = [
     "Win32_UI_Shell",
     "Win32_UI_Shell_Common",
     "Win32_UI_WindowsAndMessaging",
+    "Win32_Graphics_Dwm",
+    "Win32_System_Registry",
 ]
 
 [profile.release]
