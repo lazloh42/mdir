@@ -183,7 +183,12 @@ impl IExplorerBrowserEvents_Impl for Events_Impl {
     fn OnNavigationPending(&self, _: *const ITEMIDLIST) -> Result<()> {
         Ok(())
     }
-    fn OnViewCreated(&self, _: Ref<'_, IShellView>) -> Result<()> {
+    fn OnViewCreated(&self, view: Ref<'_, IShellView>) -> Result<()> {
+        // Style the list as soon as it exists, even in a panel that is hidden.
+        // SAFETY: asking a live view for its window.
+        if let Some(Ok(window)) = view.as_ref().map(|v| unsafe { v.GetWindow() }) {
+            skin::apply_view(window);
+        }
         Ok(())
     }
     fn OnNavigationComplete(&self, _: *const ITEMIDLIST) -> Result<()> {
@@ -433,6 +438,8 @@ fn command(id: u16) -> Result<()> {
                 }
             });
             layout();
+            // Panels that were hidden until now get the theme again.
+            retheme();
             focus_view();
         }
         NEW_TAB => add_tab(p, &Pidl::current(&tab.browser).or_else(|_| Pidl::parse(HOME))?)?,

@@ -5,7 +5,7 @@ use crate::theme::{Colors, Mode, Theme, MAX_FILE};
 use std::cell::{Cell, RefCell};
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use windows::core::{w, Result, BOOL, HSTRING, PCWSTR, PWSTR};
+use windows::core::{w, Interface, Result, BOOL, HSTRING, PCWSTR, PWSTR};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::*;
 use windows::Win32::Graphics::Gdi::*;
@@ -16,6 +16,9 @@ use windows::Win32::UI::HiDpi::GetDpiForSystem;
 use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
+
+/// From commctrl.h (LVM_FIRST + 189); the `windows` crate does not include it.
+const LVM_QUERYINTERFACE: u32 = 0x1000 + 189;
 
 struct Brushes {
     window: HBRUSH,
@@ -163,6 +166,19 @@ unsafe extern "system" fn style_list(hwnd: HWND, _: LPARAM) -> BOOL {
             if !header.is_invalid() {
                 subclass(header);
             }
+            // The list keeps a separate colour for the sorted column; match it too.
+            let mut raw = std::ptr::null_mut::<std::ffi::c_void>();
+            SendMessageW(
+                hwnd,
+                LVM_QUERYINTERFACE,
+                Some(WPARAM(&IVisualProperties::IID as *const _ as usize)),
+                Some(LPARAM(&mut raw as *mut _ as isize)),
+            );
+            if !raw.is_null() {
+                // Taking ownership releases the reference when dropped.
+                let visual = IVisualProperties::from_raw(raw);
+                let _ = visual.SetColor(VPCF_SORTCOLUMN, COLORREF(c.surface));
+            }
             let _ = InvalidateRect(Some(hwnd), None, true);
         }
     }
@@ -180,12 +196,74 @@ unsafe extern "system" fn list_proc(
     _: usize,
 ) -> LRESULT {
     let wparam = if msg == LVM_SETSELECTEDCOLUMN { WPARAM(usize::MAX) } else { wparam };
-    // SAFETY: forwarding the message for the window Windows passed in.
+    // SAFETY: forwarding messages for the window Windows passed in.
     unsafe {
         if msg == WM_NCDESTROY {
             let _ = RemoveWindowSubclass(hwnd, Some(list_proc), 2);
         }
-        DefSubclassProc(hwnd, msg, wparam, lparam)
+        // Catch a highlight that was set without going through the message above.
+        if msg == WM_PAINT && SendMessageW(hwnd, LVM_GETSELECTEDCOLUMN, None, None).0 >= 0 {
+            DefSubclassProc(hwnd, LVM_SETSELECTEDCOLUMN, WPARAM(usize::MAX), LPARAM(0));
+        }
+        let result = DefSubclassProc(hwnd, msg, wparam, lparam);
+        if msg == WM_PAINT && COLORS.get().dark {
+            paint_groups(hwnd);
+        }
+        result
+    }
+}
+
+/// Windows draws group headings ("Devices and drives") in a fixed dark blue.
+/// In dark themes, paint them again in the theme's text colour.
+fn paint_groups(list: HWND) {
+    let c = COLORS.get();
+    // SAFETY: each message gets a pointer to a live local of the matching type,
+    // and the DC is released before returning.
+    unsafe {
+        let send = |msg, wparam: usize, lparam: isize| {
+            SendMessageW(list, msg, Some(WPARAM(wparam)), Some(LPARAM(lparam))).0
+        };
+        if send(LVM_ISGROUPVIEWENABLED, 0, 0) == 0 {
+            return;
+        }
+        let dc = GetDC(Some(list));
+        // Never draw over the column header.
+        let header = HWND(send(LVM_GETHEADER, 0, 0) as *mut _);
+        let mut top = RECT::default();
+        if !header.is_invalid() && IsWindowVisible(header).as_bool() {
+            let _ = GetClientRect(header, &mut top);
+        }
+        let mut client = RECT::default();
+        let _ = GetClientRect(list, &mut client);
+        IntersectClipRect(dc, 0, top.bottom, client.right, client.bottom);
+        let font = SelectObject(dc, FONT.get().into());
+        SetBkMode(dc, TRANSPARENT);
+        SetTextColor(dc, COLORREF(c.text));
+        for index in 0..send(LVM_GETGROUPCOUNT, 0, 0).max(0) {
+            let mut text = [0u16; 260];
+            let mut group = LVGROUP {
+                cbSize: size_of::<LVGROUP>() as u32,
+                mask: LVGF_HEADER | LVGF_GROUPID,
+                pszHeader: PWSTR(text.as_mut_ptr()),
+                cchHeader: text.len() as i32,
+                ..Default::default()
+            };
+            send(LVM_GETGROUPINFOBYINDEX, index as usize, &mut group as *mut _ as isize);
+            // On input, `top` says which part of the group is wanted.
+            let mut rect = RECT { top: LVGGR_HEADER as i32, ..Default::default() };
+            if send(LVM_GETGROUPRECT, group.iGroupId as usize, &mut rect as *mut _ as isize) == 0 {
+                continue;
+            }
+            FillRect(dc, &rect, brush(|b| b.surface));
+            let len = text.iter().position(|&u| u == 0).unwrap_or(0);
+            let area = RECT { left: rect.left + scale(12), ..rect };
+            draw_text(dc, &text[..len], area, DT_NOPREFIX);
+            let line = RECT { top: rect.bottom - 1, ..rect };
+            FillRect(dc, &line, brush(|b| b.border));
+        }
+        SelectObject(dc, font);
+        SelectClipRgn(dc, None);
+        ReleaseDC(Some(list), dc);
     }
 }
 
