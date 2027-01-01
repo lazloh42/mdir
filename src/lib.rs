@@ -5,8 +5,11 @@
 #![cfg(windows)]
 #![deny(unsafe_op_in_unsafe_fn)]
 
+mod menu;
 mod skin;
 mod theme;
+mod view;
+use menu::*;
 use theme::Mode;
 
 use std::cell::{Cell, RefCell};
@@ -27,78 +30,6 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 const HOME: &str = "::{20D04FE0-3AEA-1069-A2D8-08002B30309D}";
 /// Posted by a browser when it finishes navigating (wparam = tab id).
 const WM_NAVIGATED: u32 = WM_APP + 1;
-
-/// Layouts as cells (x, y, width, height) on a 2x2 grid.
-const LAYOUTS: [&[(i32, i32, i32, i32)]; 5] = [
-    &[(0, 0, 2, 2)],
-    &[(0, 0, 1, 2), (1, 0, 1, 2)],
-    &[(0, 0, 2, 1), (0, 1, 2, 1)],
-    &[(0, 0, 1, 1), (1, 0, 1, 1), (0, 1, 2, 1)],
-    &[(0, 0, 1, 1), (1, 0, 1, 1), (0, 1, 1, 1), (1, 1, 1, 1)],
-];
-
-// Command ids. 0..5 select a layout.
-const NEW_TAB: u16 = 10;
-const CLOSE_TAB: u16 = 11;
-const BACK: u16 = 12;
-const FORWARD: u16 = 13;
-const UP: u16 = 14;
-const ADDRESS: u16 = 15;
-const COPY_NEXT: u16 = 16;
-const THEME_AUTO: u16 = 20;
-const THEME_LIGHT: u16 = 21;
-const THEME_DARK: u16 = 22;
-const THEME_CUSTOM: u16 = 23;
-const THEME_IMPORT: u16 = 24;
-const THEME_EXPORT: u16 = 25;
-/// Built-in themes are numbered from here.
-const THEME_PRESET: u16 = 30;
-
-/// Theme menu entries (no keyboard shortcuts).
-const THEMES: [(u16, PCWSTR); 6] = [
-    (THEME_AUTO, w!("Auto (follow Windows)")),
-    (THEME_LIGHT, w!("Light")),
-    (THEME_DARK, w!("Dark")),
-    (THEME_CUSTOM, w!("Custom")),
-    (THEME_IMPORT, w!("Import theme...")),
-    (THEME_EXPORT, w!("Export theme...")),
-];
-
-/// Menu bar titles, numbered from `BAR`.
-const BAR: u16 = 100;
-const TITLES: [PCWSTR; 3] = [w!("&Layout"), w!("&Commands"), w!("&Theme")];
-
-fn menu_label(id: usize) -> Vec<u16> {
-    let preset = id.checked_sub(THEME_PRESET as usize).and_then(|i| theme::BUILT_IN.get(i));
-    if let Some((name, _)) = preset {
-        return name.encode_utf16().collect();
-    }
-    let text = COMMANDS
-        .iter()
-        .map(|&(i, label, ..)| (i, label))
-        .chain(THEMES)
-        .chain((BAR..).zip(TITLES))
-        .find(|&(i, _)| i as usize == id)
-        .map_or(w!(""), |(_, label)| label);
-    // SAFETY: every label is a static, NUL-terminated literal.
-    unsafe { text.as_wide() }.to_vec()
-}
-
-/// One table drives both the menu and the keyboard shortcuts.
-const COMMANDS: [(u16, PCWSTR, ACCEL_VIRT_FLAGS, u16); 12] = [
-    (0, w!("1 panel\tCtrl+1"), FCONTROL, b'1' as u16),
-    (1, w!("2 side by side\tCtrl+2"), FCONTROL, b'2' as u16),
-    (2, w!("2 stacked\tCtrl+3"), FCONTROL, b'3' as u16),
-    (3, w!("3 panels\tCtrl+4"), FCONTROL, b'4' as u16),
-    (4, w!("4 panels\tCtrl+5"), FCONTROL, b'5' as u16),
-    (NEW_TAB, w!("New tab\tCtrl+T"), FCONTROL, b'T' as u16),
-    (CLOSE_TAB, w!("Close tab\tCtrl+W"), FCONTROL, b'W' as u16),
-    (BACK, w!("Back\tAlt+Left"), FALT, VK_LEFT.0),
-    (FORWARD, w!("Forward\tAlt+Right"), FALT, VK_RIGHT.0),
-    (UP, w!("Up\tAlt+Up"), FALT, VK_UP.0),
-    (ADDRESS, w!("Address\tCtrl+L"), FCONTROL, b'L' as u16),
-    (COPY_NEXT, w!("Copy to next panel\tF6"), ACCEL_VIRT_FLAGS(0), VK_F6.0),
-];
 
 #[derive(Clone)]
 struct Tab {
@@ -342,22 +273,63 @@ fn retheme() {
     let a = app();
     // SAFETY: reading our own window's menu.
     let menu = unsafe { GetMenu(a.main) };
-    let checked = match skin::mode() {
-        Mode::Auto => THEME_AUTO,
-        Mode::Light => THEME_LIGHT,
-        Mode::Dark => THEME_DARK,
-        Mode::Custom => THEME_CUSTOM,
-    };
-    let presets = THEME_PRESET..THEME_PRESET + theme::BUILT_IN.len() as u16;
-    let preset = presets.clone().find(|id| skin::is_preset((id - THEME_PRESET) as usize));
-    let checked = preset.unwrap_or(checked);
-    for id in (THEME_AUTO..=THEME_CUSTOM).chain(presets) {
-        let state = if id == checked { MF_CHECKED } else { MF_UNCHECKED };
+    let check = |id: u16, on: bool| {
+        let state = if on { MF_CHECKED } else { MF_UNCHECKED };
         // SAFETY: our own menu.
         unsafe { CheckMenuItem(menu, id as u32, (MF_BYCOMMAND | state).0) };
+    };
+    check(THEME_AUTO, skin::mode() == Mode::Auto);
+    check(THEME_LIGHT, skin::mode() == Mode::Light);
+    check(THEME_DARK, skin::mode() == Mode::Dark);
+    let mut found = false;
+    for id in THEME_NAMED..FULL_SCREEN {
+        let on = !found && skin::is_current((id - THEME_NAMED) as usize);
+        found |= on;
+        check(id, on);
     }
     skin::apply_window(a.main, menu);
     a.panels.iter().flat_map(|p| &p.tabs).for_each(|t| skin::apply_view(t.host));
+}
+
+/// Build the menu again (the list of themes may have changed).
+fn rebuild_menu() -> Result<()> {
+    let main = app().main;
+    let menu = menu::create(&skin::library())?;
+    // SAFETY: replacing our own window's menu and freeing the old one.
+    unsafe {
+        let old = GetMenu(main);
+        SetMenu(main, Some(menu))?;
+        DestroyMenu(old)
+    }
+}
+
+fn layout_file() -> Option<std::path::PathBuf> {
+    Some(skin::settings_dir()?.join("layout.txt"))
+}
+
+/// The layout used last time, or a single panel.
+fn saved_layout() -> usize {
+    let text = layout_file().and_then(|f| std::fs::read_to_string(f).ok());
+    let index = text.and_then(|t| t.trim().parse().ok());
+    index.filter(|&i| i < LAYOUTS.len()).unwrap_or(0)
+}
+
+fn set_layout(index: usize) {
+    update(|a| {
+        a.layout = index;
+        if a.focus >= LAYOUTS[index].1.len() {
+            a.focus = 0;
+        }
+    });
+    if let Some(file) = layout_file() {
+        let _ = file.parent().map(std::fs::create_dir_all);
+        let _ = std::fs::write(file, index.to_string());
+    }
+    menu::set_current(index);
+    layout();
+    // Panels that were hidden until now get the theme again.
+    retheme();
+    focus_view();
 }
 
 /// Position every control to match the chosen layout.
@@ -368,7 +340,6 @@ fn layout() {
     if unsafe { GetClientRect(a.main, &mut area) }.is_err() {
         return;
     }
-    let (half_w, half_h) = (area.right / 2, area.bottom / 2);
     let (strip_h, edit_h, gap) = (scale(26), scale(24), scale(2));
     let place = |hwnd: HWND, show: bool, x: i32, y: i32, w: i32, h: i32| {
         // SAFETY: moving and showing our own child windows.
@@ -378,10 +349,14 @@ fn layout() {
         }
     };
     for (p, panel) in a.panels.iter().enumerate() {
-        let cell = LAYOUTS[a.layout].get(p);
+        let cell = LAYOUTS[a.layout].1.get(p);
         let &(cx, cy, cw, ch) = cell.unwrap_or(&(0, 0, 0, 0));
-        let (x, y) = (cx * half_w + gap, cy * half_h + gap);
-        let (w, h) = (cw * half_w - 2 * gap, ch * half_h - 2 * gap);
+        // Cells are twelfths of the window.
+        let across = |n: i32| n * area.right / 12;
+        let down = |n: i32| n * area.bottom / 12;
+        let (x, y) = (across(cx) + gap, down(cy) + gap);
+        let w = across(cx + cw) - across(cx) - 2 * gap;
+        let h = down(cy + ch) - down(cy) - 2 * gap;
         let body = h - strip_h - edit_h;
         place(panel.strip, cell.is_some(), x, y, w, strip_h);
         place(panel.address, cell.is_some(), x, y + strip_h, w, edit_h);
@@ -399,7 +374,7 @@ fn layout() {
 /// Windows shows progress, asks before overwriting and handles elevation.
 fn copy_to_next(p: usize) -> Result<()> {
     let a = app();
-    let visible = LAYOUTS[a.layout].len();
+    let visible = LAYOUTS[a.layout].1.len();
     if visible < 2 {
         return Ok(());
     }
@@ -442,17 +417,11 @@ fn command(id: u16) -> Result<()> {
         unsafe { tab.browser.BrowseToIDList(std::ptr::null(), flags) }
     };
     match id {
-        0..=4 => {
-            update(|a| {
-                a.layout = id as usize;
-                if a.focus >= LAYOUTS[a.layout].len() {
-                    a.focus = 0;
-                }
-            });
-            layout();
-            // Panels that were hidden until now get the theme again.
-            retheme();
-            focus_view();
+        LAYOUT..THEME_NAMED => {
+            let index = (id - LAYOUT) as usize;
+            if index < LAYOUTS.len() {
+                set_layout(index);
+            }
         }
         NEW_TAB => add_tab(p, &Pidl::current(&tab.browser).or_else(|_| Pidl::parse(HOME))?)?,
         CLOSE_TAB => close_tab(p),
@@ -465,19 +434,26 @@ fn command(id: u16) -> Result<()> {
             let _ = unsafe { SetFocus(Some(panel.address)) };
         }
         COPY_NEXT => copy_to_next(p)?,
-        THEME_AUTO..=THEME_CUSTOM => {
-            let modes = [Mode::Auto, Mode::Light, Mode::Dark, Mode::Custom];
+        THEME_AUTO..=THEME_DARK => {
+            let modes = [Mode::Auto, Mode::Light, Mode::Dark];
             skin::set_mode(modes[(id - THEME_AUTO) as usize]);
             retheme();
         }
         THEME_IMPORT => {
             skin::import(a.main)?;
+            rebuild_menu()?;
             retheme();
         }
         THEME_EXPORT => skin::export(a.main)?,
-        THEME_PRESET.. => {
-            skin::set_preset((id - THEME_PRESET) as usize);
+        THEME_NAMED..FULL_SCREEN => {
+            skin::choose((id - THEME_NAMED) as usize);
             retheme();
+        }
+        FULL_SCREEN => view::toggle_full_screen(a.main)?,
+        REFRESH.. => {
+            view::run(id, &tab.browser)?;
+            // A new view mode can create new controls to colour.
+            skin::apply_view(tab.host);
         }
         _ => {}
     }
@@ -487,7 +463,7 @@ fn command(id: u16) -> Result<()> {
 /// Double-click on a tab closes it; on the empty strip beside the tabs, opens one.
 fn tab_double_click(screen: POINT) {
     let a = app();
-    for (p, panel) in a.panels.iter().enumerate().take(LAYOUTS[a.layout].len()) {
+    for (p, panel) in a.panels.iter().enumerate().take(LAYOUTS[a.layout].1.len()) {
         let mut rect = RECT::default();
         let mut point = screen;
         // SAFETY: valid out pointers and our own control.
@@ -528,7 +504,8 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
         WM_SIZE if ready => layout(),
         WM_COMMAND if ready && lparam.0 == 0 => report(command(wparam.0 as u16)),
         WM_SETFOCUS if ready => focus_view(),
-        WM_SETTINGCHANGE if ready && skin::mode() == Mode::Auto => retheme(),
+        // The timer catches a light/dark switch that sends no usable message.
+        WM_SETTINGCHANGE | WM_TIMER if ready && skin::windows_changed() => retheme(),
         WM_ERASEBKGND => {
             skin::erase(hwnd, HDC(wparam.0 as *mut _));
             return LRESULT(1);
@@ -536,15 +513,12 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
         WM_CTLCOLOREDIT | WM_CTLCOLORSTATIC => return skin::control_color(HDC(wparam.0 as *mut _)),
         WM_MEASUREITEM => {
             // SAFETY: for WM_MEASUREITEM, lparam points to a MEASUREITEMSTRUCT.
-            let item = unsafe { &mut *(lparam.0 as *mut MEASUREITEMSTRUCT) };
-            let label = menu_label(item.itemData);
-            skin::measure_menu(item, &label, item.itemData >= BAR as usize);
+            menu::measure(unsafe { &mut *(lparam.0 as *mut MEASUREITEMSTRUCT) });
             return LRESULT(1);
         }
         WM_DRAWITEM => {
             // SAFETY: for WM_DRAWITEM, lparam points to a DRAWITEMSTRUCT.
-            let item = unsafe { &*(lparam.0 as *const DRAWITEMSTRUCT) };
-            skin::draw_menu(item, &menu_label(item.itemData), item.itemData >= BAR as usize);
+            menu::draw(unsafe { &*(lparam.0 as *const DRAWITEMSTRUCT) });
             return LRESULT(1);
         }
         WM_NAVIGATED => refresh(wparam.0),
@@ -610,30 +584,6 @@ fn harden() {
     }
 }
 
-fn create_menu() -> Result<(HMENU, HACCEL)> {
-    // SAFETY: owner-drawn items carry a number, not a pointer; Windows copies
-    // the accelerator slice.
-    unsafe {
-        let bar = CreateMenu()?;
-        let popups = [CreatePopupMenu()?, CreatePopupMenu()?, CreatePopupMenu()?];
-        // An owner-drawn item's "string" argument is just an integer we get back.
-        let data = |id: u16| PCWSTR(id as usize as *const u16);
-        let ids = COMMANDS.map(|c| (usize::from(c.0 >= 5), c.0));
-        for (menu, id) in ids.into_iter().chain(THEMES.map(|t| (2, t.0))) {
-            AppendMenuW(popups[menu], MF_OWNERDRAW, id as usize, data(id))?;
-        }
-        AppendMenuW(popups[2], MF_SEPARATOR, 0, None)?;
-        for id in (THEME_PRESET..).take(theme::BUILT_IN.len()) {
-            AppendMenuW(popups[2], MF_OWNERDRAW, id as usize, data(id))?;
-        }
-        for (popup, id) in popups.into_iter().zip(BAR..) {
-            AppendMenuW(bar, MF_POPUP | MF_OWNERDRAW, popup.0 as usize, data(id))?;
-        }
-        let keys = COMMANDS.map(|(id, _, flags, key)| ACCEL { fVirt: flags | FVIRTKEY, key, cmd: id });
-        Ok((bar, CreateAcceleratorTableW(&keys)?))
-    }
-}
-
 /// Create the window and run until it is closed.
 pub fn run() -> Result<()> {
     #[cfg(feature = "hardened")]
@@ -656,7 +606,7 @@ pub fn run() -> Result<()> {
             ..Default::default()
         };
         RegisterClassW(&class);
-        let (menu, accelerators) = create_menu()?;
+        let accelerators = menu::accelerators()?;
         let main = CreateWindowExW(
             WINDOW_EX_STYLE(0),
             class.lpszClassName,
@@ -664,7 +614,7 @@ pub fn run() -> Result<()> {
             WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
             CW_USEDEFAULT, CW_USEDEFAULT, scale(1200), scale(800),
             None,
-            Some(menu),
+            None,
             Some(instance),
             None,
         )?;
@@ -681,6 +631,10 @@ pub fn run() -> Result<()> {
         )?;
         let font = CreateFontIndirectW(&metrics.lfMessageFont);
         skin::load(font);
+        // The menu needs the font (for sizing) and the saved theme.
+        let layout_index = saved_layout();
+        menu::set_current(layout_index);
+        SetMenu(main, Some(menu::create(&skin::library())?))?;
 
         let mut panels = Vec::new();
         for _ in 0..4 {
@@ -692,7 +646,7 @@ pub fn run() -> Result<()> {
             skin::subclass(strip);
             panels.push(Panel { strip, address, ..Default::default() });
         }
-        update(|a| *a = App { main, panels, layout: 0, focus: 0 });
+        update(|a| *a = App { main, panels, layout: layout_index, focus: 0 });
         let home = Pidl::parse(HOME)?;
         for p in 0..4 {
             add_tab(p, &home)?;
@@ -700,6 +654,7 @@ pub fn run() -> Result<()> {
         retheme();
         let _ = ShowWindow(main, SW_SHOW);
         layout();
+        SetTimer(Some(main), 1, 1000, None);
 
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, None, 0, 0).0 > 0 {

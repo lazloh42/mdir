@@ -22,16 +22,19 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 /// From commctrl.h (LVM_FIRST + 189); the `windows` crate does not include it.
 const LVM_QUERYINTERFACE: u32 = 0x1000 + 189;
 
-struct Brushes {
-    window: HBRUSH,
-    surface: HBRUSH,
-    accent: HBRUSH,
-    border: HBRUSH,
+pub struct Brushes {
+    pub window: HBRUSH,
+    pub surface: HBRUSH,
+    pub accent: HBRUSH,
+    pub border: HBRUSH,
+    pub text: HBRUSH,
 }
 
 thread_local! {
     static THEME: RefCell<Theme> = RefCell::default();
     /// The folder view behind each file view window, for looking up names.
+    /// Named themes in menu order.
+    static LIBRARY: RefCell<Vec<(String, Theme)>> = RefCell::default();
     static VIEWS: RefCell<HashMap<usize, IFolderView>> = RefCell::default();
     static COLORS: Cell<Colors> = const { Cell::new(crate::theme::LIGHT) };
     static BRUSHES: RefCell<Option<Brushes>> = const { RefCell::new(None) };
@@ -42,26 +45,83 @@ pub fn mode() -> Mode {
     THEME.with_borrow(|t| t.mode)
 }
 
-/// Is built-in theme `index` the one in use?
-pub fn is_preset(index: usize) -> bool {
-    let preset = BUILT_IN.get(index).and_then(|(_, text)| Theme::parse(text).ok());
-    preset.is_some_and(|p| THEME.with_borrow(|t| *t == p))
+/// Folder holding the saved choices.
+pub fn settings_dir() -> Option<PathBuf> {
+    Some(PathBuf::from(std::env::var_os("APPDATA")?).join("ExplorerPanels"))
 }
 
-/// Switch to built-in theme `index`.
-pub fn set_preset(index: usize) {
-    if let Some(Ok(theme)) = BUILT_IN.get(index).map(|(_, text)| Theme::parse(text)) {
+/// Built-in and imported themes, sorted by name. An imported theme replaces a
+/// built-in one with the same name. Returns the names for the menu.
+pub fn library() -> Vec<String> {
+    let mut themes: Vec<(String, Theme)> = Vec::new();
+    for (name, text) in BUILT_IN {
+        if let Ok(theme) = Theme::parse(text) {
+            themes.push((name.to_string(), theme));
+        }
+    }
+    let folder = settings_dir().map(|d| d.join("themes"));
+    let files = folder.and_then(|f| std::fs::read_dir(f).ok());
+    for path in files.into_iter().flatten().flatten().map(|e| e.path()).take(50) {
+        if path.extension().is_none_or(|e| !e.eq_ignore_ascii_case("theme")) {
+            continue;
+        }
+        let Some(name) = path.file_stem().map(|n| n.to_string_lossy().into_owned()) else { continue };
+        if let Ok(theme) = read_theme(&path) {
+            themes.retain(|(n, _)| n.to_lowercase() != name.to_lowercase());
+            themes.push((name, Theme { mode: Mode::Custom, ..theme }));
+        }
+    }
+    themes.sort_by_cached_key(|(name, _)| name.to_lowercase());
+    let names = themes.iter().map(|(name, _)| name.clone()).collect();
+    LIBRARY.set(themes);
+    names
+}
+
+/// Is named theme `index` the one in use?
+pub fn is_current(index: usize) -> bool {
+    LIBRARY.with_borrow(|l| l.get(index).is_some_and(|(_, p)| THEME.with_borrow(|t| t == p)))
+}
+
+/// Switch to named theme `index`.
+pub fn choose(index: usize) {
+    if let Some(theme) = LIBRARY.with_borrow(|l| l.get(index).map(|(_, t)| t.clone())) {
         THEME.set(theme);
         save();
     }
 }
 
-fn scale(px: i32) -> i32 {
+/// Has Windows switched between light and dark while we are following it?
+pub fn windows_changed() -> bool {
+    mode() == Mode::Auto && windows_is_dark() != COLORS.get().dark
+}
+
+pub fn font() -> HFONT {
+    FONT.get()
+}
+
+pub fn text_color() -> u32 {
+    COLORS.get().text
+}
+
+pub fn text_size(text: &[u16]) -> SIZE {
+    let mut size = SIZE::default();
+    // SAFETY: the screen DC is released before returning.
+    unsafe {
+        let dc = GetDC(None);
+        let font = SelectObject(dc, FONT.get().into());
+        let _ = GetTextExtentPoint32W(dc, text, &mut size);
+        SelectObject(dc, font);
+        ReleaseDC(None, dc);
+    }
+    size
+}
+
+pub fn scale(px: i32) -> i32 {
     // SAFETY: no arguments, no side effects.
     px * unsafe { GetDpiForSystem() } as i32 / 96
 }
 
-fn brush(pick: fn(&Brushes) -> HBRUSH) -> HBRUSH {
+pub fn brush(pick: fn(&Brushes) -> HBRUSH) -> HBRUSH {
     BRUSHES.with_borrow(|b| b.as_ref().map(pick).unwrap_or_default())
 }
 
@@ -83,8 +143,7 @@ fn windows_is_dark() -> bool {
 }
 
 fn settings_file() -> Option<PathBuf> {
-    let base = std::env::var_os("APPDATA")?;
-    Some(PathBuf::from(base).join("ExplorerPanels").join("theme.txt"))
+    Some(settings_dir()?.join("theme.txt"))
 }
 
 fn read_theme(path: &Path) -> std::result::Result<Theme, String> {
@@ -131,6 +190,7 @@ pub fn apply_window(main: HWND, menu: HMENU) {
             surface: CreateSolidBrush(COLORREF(c.surface)),
             accent: CreateSolidBrush(COLORREF(c.accent)),
             border: CreateSolidBrush(COLORREF(c.border)),
+            text: CreateSolidBrush(COLORREF(c.text)),
         };
         let info = MENUINFO {
             cbSize: size_of::<MENUINFO>() as u32,
@@ -140,7 +200,7 @@ pub fn apply_window(main: HWND, menu: HMENU) {
         };
         let _ = SetMenuInfo(menu, &info);
         if let Some(old) = BRUSHES.with_borrow_mut(|b| b.replace(new)) {
-            for b in [old.window, old.surface, old.accent, old.border] {
+            for b in [old.window, old.surface, old.accent, old.border, old.text] {
                 let _ = DeleteObject(b.into());
             }
         }
@@ -388,7 +448,7 @@ pub fn subclass(hwnd: HWND) {
     }
 }
 
-fn draw_text(dc: HDC, text: &[u16], mut rect: RECT, flags: DRAW_TEXT_FORMAT) {
+pub fn draw_text(dc: HDC, text: &[u16], mut rect: RECT, flags: DRAW_TEXT_FORMAT) {
     let mut text = text.to_vec();
     if !text.is_empty() {
         // SAFETY: the slice and rectangle are live locals.
@@ -508,45 +568,6 @@ pub fn control_color(dc: HDC) -> LRESULT {
     LRESULT(brush(|b| b.surface).0 as isize)
 }
 
-/// Size an owner-drawn menu item.
-pub fn measure_menu(item: &mut MEASUREITEMSTRUCT, label: &[u16], on_bar: bool) {
-    // SAFETY: the screen DC is released before returning.
-    unsafe {
-        let dc = GetDC(None);
-        let font = SelectObject(dc, FONT.get().into());
-        let mut size = SIZE::default();
-        let _ = GetTextExtentPoint32W(dc, label, &mut size);
-        SelectObject(dc, font);
-        ReleaseDC(None, dc);
-        item.itemWidth = (size.cx + scale(if on_bar { 8 } else { 48 })) as u32;
-        item.itemHeight = (size.cy + scale(8)) as u32;
-    }
-}
-
-/// Paint an owner-drawn menu item. A tab in the label starts the shortcut text.
-pub fn draw_menu(item: &DRAWITEMSTRUCT, label: &[u16], on_bar: bool) {
-    let c = COLORS.get();
-    let has = |flag: ODS_FLAGS| item.itemState.0 & flag.0 != 0;
-    let hot = has(ODS_SELECTED) || has(ODS_HOTLIGHT);
-    // SAFETY: the DC and rectangle came with the message.
-    unsafe {
-        FillRect(item.hDC, &item.rcItem, if hot { brush(|b| b.accent) } else { brush(|b| b.window) });
-        let font = SelectObject(item.hDC, FONT.get().into());
-        SetBkMode(item.hDC, TRANSPARENT);
-        SetTextColor(item.hDC, COLORREF(if hot { 0x00FF_FFFF } else { c.text }));
-        let mut parts = label.split(|&u| u == 9);
-        let pad = scale(if on_bar { 4 } else { 24 });
-        let area = RECT { left: item.rcItem.left + pad, right: item.rcItem.right - scale(10), ..item.rcItem };
-        draw_text(item.hDC, parts.next().unwrap_or_default(), area, DT_LEFT);
-        draw_text(item.hDC, parts.next().unwrap_or_default(), area, DT_RIGHT);
-        if has(ODS_CHECKED) {
-            let dot = RECT { left: item.rcItem.left + scale(8), ..item.rcItem };
-            draw_text(item.hDC, &[0x2022], dot, DT_LEFT);
-        }
-        SelectObject(item.hDC, font);
-    }
-}
-
 fn pick(owner: HWND, save_as: bool) -> Result<PathBuf> {
     let filter = [COMDLG_FILTERSPEC { pszName: w!("Theme files (*.theme)"), pszSpec: w!("*.theme") }];
     // SAFETY: COM is initialised; the returned string is freed exactly once.
@@ -573,15 +594,30 @@ fn warn(owner: HWND, text: &str) {
     unsafe { MessageBoxW(Some(owner), PCWSTR(text.as_ptr()), w!("Theme"), MB_ICONWARNING) };
 }
 
-/// Ask for a `.theme` file and switch to it.
+/// Ask for a `.theme` file, keep a copy in the themes folder and switch to it.
 pub fn import(owner: HWND) -> Result<()> {
-    match read_theme(&pick(owner, false)?) {
-        Ok(theme) => {
-            THEME.set(Theme { mode: Mode::Custom, ..theme });
-            save();
+    let path = pick(owner, false)?;
+    let theme = match read_theme(&path) {
+        Ok(theme) => Theme { mode: Mode::Custom, ..theme },
+        Err(message) => {
+            warn(owner, &message);
+            return Ok(());
         }
-        Err(message) => warn(owner, &message),
+    };
+    if let (Some(folder), Some(name)) = (settings_dir().map(|d| d.join("themes")), path.file_stem()) {
+        let mut copy = folder.join(name);
+        copy.as_mut_os_string().push(".theme");
+        // Read everything first: the source may already be the copy.
+        let kept = std::fs::read(&path).and_then(|text| {
+            std::fs::create_dir_all(&folder)?;
+            std::fs::write(copy, text)
+        });
+        if let Err(e) = kept {
+            warn(owner, &e.to_string());
+        }
     }
+    THEME.set(theme);
+    save();
     Ok(())
 }
 
