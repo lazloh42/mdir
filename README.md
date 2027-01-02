@@ -19,6 +19,7 @@
 - **Themes:** Auto (current Windows setting), Light, Dark, built-in color themes, and import/export of your own
 - **File colors:** custom themes can color folders and file types
 - **Remembers your last layout**
+- Optional Shortcut bar, enable/disable from view menu.
 
 ## Using it
 
@@ -37,9 +38,6 @@
 | Previous panel | `Shift+Tab` |
 | Refresh | `F5` |
 | Full screen | `F11` |
-
-- Optional Shortcut bar, enable/disable from view menu.
-| --- | --- |
 | Add a shortcut | `Ctrl+Shift+D`, or right-click a tab |
 | Open a shortcut | Click it (middle-click for a new tab) |
 | Remove a shortcut | Right-click it |
