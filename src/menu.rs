@@ -38,6 +38,8 @@ pub const UP: u16 = 14;
 pub const ADDRESS: u16 = 15;
 pub const COPY_NEXT: u16 = 16;
 pub const MOVE_NEXT: u16 = 17;
+pub const ADD_SHORTCUT: u16 = 18;
+pub const SHORTCUT_BAR: u16 = 19;
 pub const THEME_AUTO: u16 = 20;
 pub const THEME_LIGHT: u16 = 21;
 pub const THEME_DARK: u16 = 22;
@@ -59,7 +61,7 @@ pub const GROUP_DOWN: u16 = 439;
 
 const CTRL_SHIFT: ACCEL_VIRT_FLAGS = ACCEL_VIRT_FLAGS(FCONTROL.0 | FSHIFT.0);
 
-const COMMANDS: [(u16, PCWSTR, ACCEL_VIRT_FLAGS, u16); 8] = [
+const COMMANDS: [(u16, PCWSTR, ACCEL_VIRT_FLAGS, u16); 9] = [
     (NEW_TAB, w!("New tab\tCtrl+T"), FCONTROL, b'T' as u16),
     (CLOSE_TAB, w!("Close tab\tCtrl+W"), FCONTROL, b'W' as u16),
     (BACK, w!("Back\tAlt+Left"), FALT, VK_LEFT.0),
@@ -68,6 +70,7 @@ const COMMANDS: [(u16, PCWSTR, ACCEL_VIRT_FLAGS, u16); 8] = [
     (ADDRESS, w!("Address\tF6"), ACCEL_VIRT_FLAGS(0), VK_F6.0),
     (COPY_NEXT, w!("Copy to next panel\tCtrl+Shift+C"), CTRL_SHIFT, b'C' as u16),
     (MOVE_NEXT, w!("Move to next panel\tCtrl+Shift+V"), CTRL_SHIFT, b'V' as u16),
+    (ADD_SHORTCUT, w!("Add shortcut\tCtrl+Shift+D"), CTRL_SHIFT, b'D' as u16),
 ];
 
 enum Kind {
@@ -128,6 +131,7 @@ fn submenu(parent: HMENU, child: HMENU, text: PCWSTR, kind: Kind) -> Result<()> 
 
 fn view_menu() -> Result<HMENU> {
     let view = list(FULL_SCREEN, &[w!("Full screen\tF11")])?;
+    add(view, SHORTCUT_BAR as usize, MF_STRING, wide(w!("Shortcut bar")), Kind::Entry)?;
     separator(view)?;
     let modes = list(VIEW_MODE, &[
         w!("Extra large icons"), w!("Large icons"), w!("Medium icons"), w!("Small icons"),
@@ -180,6 +184,29 @@ pub fn create(themes: &[String]) -> Result<HMENU> {
         add(bar, (LAYOUT as usize) + i, flags, wide(text), Kind::Button(i))?;
     }
     Ok(bar)
+}
+
+/// Show a themed context menu at `at` and return the position of the chosen entry.
+pub fn popup(main: HWND, at: POINT, entries: &[PCWSTR]) -> Option<usize> {
+    let before = ITEMS.with_borrow(Vec::len);
+    let menu = list(1, entries).ok()?;
+    let info = MENUINFO {
+        cbSize: size_of::<MENUINFO>() as u32,
+        fMask: MIM_BACKGROUND,
+        hbrBack: skin::brush(|b| b.window),
+        ..Default::default()
+    };
+    // SAFETY: our own menu, shown for our own window and destroyed afterwards.
+    let chosen = unsafe {
+        let _ = SetMenuInfo(menu, &info);
+        let flags = TPM_RETURNCMD | TPM_RIGHTBUTTON;
+        let chosen = TrackPopupMenu(menu, flags, at.x, at.y, None, main, None).0;
+        let _ = DestroyMenu(menu);
+        chosen
+    };
+    ITEMS.with_borrow_mut(|items| items.truncate(before));
+    // Entries are numbered from 1; 0 means the menu was dismissed.
+    usize::try_from(chosen - 1).ok()
 }
 
 /// Keyboard shortcuts.

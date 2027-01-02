@@ -5,7 +5,9 @@
 #![cfg(windows)]
 #![deny(unsafe_op_in_unsafe_fn)]
 
+mod bar;
 mod menu;
+mod shortcuts;
 mod skin;
 mod theme;
 mod view;
@@ -50,6 +52,7 @@ struct Panel {
 #[derive(Clone, Default)]
 struct App {
     main: HWND,
+    bar: HWND,
     panels: Vec<Panel>,
     layout: usize,
     focus: usize,
@@ -281,6 +284,7 @@ fn retheme() {
     check(THEME_AUTO, skin::mode() == Mode::Auto);
     check(THEME_LIGHT, skin::mode() == Mode::Light);
     check(THEME_DARK, skin::mode() == Mode::Dark);
+    check(SHORTCUT_BAR, bar::visible());
     let mut found = false;
     for id in THEME_NAMED..FULL_SCREEN {
         let on = !found && skin::is_current((id - THEME_NAMED) as usize);
@@ -348,12 +352,15 @@ fn layout() {
             let _ = ShowWindow(hwnd, if show { SW_SHOW } else { SW_HIDE });
         }
     };
+    // The shortcut bar takes a row above the panels.
+    let top = if bar::visible() { strip_h + gap } else { 0 };
+    place(a.bar, top > 0, gap, gap, area.right - 2 * gap, strip_h);
     for (p, panel) in a.panels.iter().enumerate() {
         let cell = LAYOUTS[a.layout].1.get(p);
         let &(cx, cy, cw, ch) = cell.unwrap_or(&(0, 0, 0, 0));
         // Cells are twelfths of the window.
         let across = |n: i32| n * area.right / 12;
-        let down = |n: i32| n * area.bottom / 12;
+        let down = |n: i32| top + n * (area.bottom - top) / 12;
         let (x, y) = (across(cx) + gap, down(cy) + gap);
         let w = across(cx + cw) - across(cx) - 2 * gap;
         let h = down(cy + ch) - down(cy) - 2 * gap;
@@ -424,6 +431,72 @@ fn mouse_navigate(p: usize, button: u16) {
     let _ = unsafe { panel.tabs[panel.active].browser.BrowseToIDList(std::ptr::null(), flags) };
 }
 
+/// Put the folder that a tab is showing on the shortcut bar.
+fn add_shortcut(p: usize, tab: usize) -> Result<()> {
+    let a = app();
+    let Some(tab) = a.panels[p].tabs.get(tab) else { return Ok(()) };
+    let folder = Pidl::current(&tab.browser)?;
+    let name = folder.name(SIGDN_NORMALDISPLAY)?.to_string_lossy();
+    let path = folder.name(SIGDN_DESKTOPABSOLUTEPARSING)?.to_string_lossy();
+    bar::add(a.bar, &name, &path);
+    layout();
+    retheme();
+    Ok(())
+}
+
+/// Show a shortcut's folder in the focused panel.
+fn open_shortcut(path: &str, new_tab: bool) -> Result<()> {
+    let folder = Pidl::parse(path)?;
+    let a = app();
+    if new_tab {
+        add_tab(a.focus, &folder)?;
+    } else {
+        let panel = &a.panels[a.focus];
+        // SAFETY: the ID list is valid for the duration of the call.
+        unsafe { panel.tabs[panel.active].browser.BrowseToIDList(folder.0, SBSP_ABSOLUTE)? };
+    }
+    focus_view();
+    Ok(())
+}
+
+/// Left click opens, middle click opens in a new tab, right click offers both
+/// and removal.
+fn bar_click(message: u32, screen: POINT) {
+    let a = app();
+    let Some((index, path)) = bar::hit(a.bar, screen) else { return };
+    match message {
+        WM_LBUTTONUP => report(open_shortcut(&path, false)),
+        WM_MBUTTONUP => report(open_shortcut(&path, true)),
+        WM_RBUTTONUP => {
+            let entries = [w!("Open"), w!("Open in new tab"), w!("Remove shortcut")];
+            match menu::popup(a.main, screen, &entries) {
+                Some(0) => report(open_shortcut(&path, false)),
+                Some(1) => report(open_shortcut(&path, true)),
+                Some(2) => bar::remove(a.bar, index),
+                _ => {}
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Right-click on a tab.
+fn tab_menu(p: usize, screen: POINT) {
+    let a = app();
+    let strip = a.panels[p].strip;
+    let mut point = screen;
+    // SAFETY: a valid point and our own control.
+    if !unsafe { ScreenToClient(strip, &mut point) }.as_bool() {
+        return;
+    }
+    let mut hit = TCHITTESTINFO { pt: point, ..Default::default() };
+    let index = send(strip, TCM_HITTEST, 0, &mut hit as *mut _ as isize);
+    let Ok(index) = usize::try_from(index) else { return };
+    if menu::popup(a.main, screen, &[w!("Add to shortcut bar")]) == Some(0) {
+        report(add_shortcut(p, index));
+    }
+}
+
 fn command(id: u16) -> Result<()> {
     let a = app();
     let p = a.focus;
@@ -449,6 +522,12 @@ fn command(id: u16) -> Result<()> {
             send(panel.address, EM_SETSEL, 0, -1);
             // SAFETY: our own control.
             let _ = unsafe { SetFocus(Some(panel.address)) };
+        }
+        ADD_SHORTCUT => add_shortcut(p, panel.active)?,
+        SHORTCUT_BAR => {
+            bar::set_visible(!bar::visible());
+            layout();
+            retheme();
         }
         COPY_NEXT => send_to_next(p, false)?,
         MOVE_NEXT => send_to_next(p, true)?,
@@ -655,6 +734,10 @@ pub fn run() -> Result<()> {
         menu::set_current(layout_index);
         SetMenu(main, Some(menu::create(&skin::library())?))?;
 
+        let bar = child(main, w!("SysTabControl32"), 0)?;
+        send(bar, WM_SETFONT, font.0 as usize, 1);
+        skin::subclass(bar);
+        bar::load(bar);
         let mut panels = Vec::new();
         for _ in 0..4 {
             let strip = child(main, w!("SysTabControl32"), 0)?;
@@ -665,7 +748,7 @@ pub fn run() -> Result<()> {
             skin::subclass(strip);
             panels.push(Panel { strip, address, ..Default::default() });
         }
-        update(|a| *a = App { main, panels, layout: layout_index, focus: 0 });
+        update(|a| *a = App { main, bar, panels, layout: layout_index, focus: 0 });
         let home = Pidl::parse(HOME)?;
         for p in 0..4 {
             add_tab(p, &home)?;
@@ -689,6 +772,24 @@ pub fn run() -> Result<()> {
                 update(|a| a.focus = p);
             }
             let a = app();
+            // The bar never sees mouse buttons, so it takes no focus or selection.
+            if msg.hwnd == a.bar
+                && matches!(
+                    msg.message,
+                    WM_LBUTTONDOWN | WM_LBUTTONUP | WM_LBUTTONDBLCLK
+                        | WM_MBUTTONDOWN | WM_MBUTTONUP | WM_MBUTTONDBLCLK
+                        | WM_RBUTTONDOWN | WM_RBUTTONUP | WM_RBUTTONDBLCLK
+                )
+            {
+                bar_click(msg.message, msg.pt);
+                continue;
+            }
+            if msg.message == WM_RBUTTONUP {
+                if let Some(p) = a.panels.iter().position(|p| p.strip == msg.hwnd) {
+                    tab_menu(p, msg.pt);
+                    continue;
+                }
+            }
             // The side buttons of a mouse go back and forward in the panel under it.
             if matches!(msg.message, WM_XBUTTONDOWN | WM_XBUTTONUP | WM_XBUTTONDBLCLK) {
                 let under = a.panels.iter().position(|p| {

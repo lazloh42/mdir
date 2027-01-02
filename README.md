@@ -38,6 +38,11 @@
 | Refresh | `F5` |
 | Full screen | `F11` |
 
+- Optional Shortcut bar, enable/disable from view menu.
+| Add a shortcut | `Ctrl+Shift+D`, or right-click a tab |
+| Open a shortcut | Click it (middle-click for a new tab) |
+| Remove a shortcut | Right-click it |
+
 ## Custom themes
 
 A theme is a small text file ending in `.theme`. Start from [`themes/example.theme`](themes/example.theme), edit the colors, then choose **Theme > Import theme...**.
