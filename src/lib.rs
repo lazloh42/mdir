@@ -8,10 +8,12 @@
 mod bar;
 mod columns;
 mod menu;
+mod session;
 mod shortcuts;
 mod skin;
 mod theme;
 mod view;
+mod workspace;
 use menu::*;
 use theme::Mode;
 
@@ -187,8 +189,18 @@ fn set_tab_text(strip: HWND, index: usize, text: &HSTRING, insert: bool) {
     let _ = unsafe { InvalidateRect(Some(strip), None, true) };
 }
 
+/// Pick up column changes in the tabs on screen.
+fn note_columns() {
+    for (p, panel) in app().panels.iter().enumerate() {
+        if let Some(tab) = panel.tabs.get(panel.active) {
+            columns::note(p, tab.id, &tab.browser);
+        }
+    }
+}
+
 /// Open a new tab in panel `p` showing `folder`.
 fn add_tab(p: usize, folder: &Pidl) -> Result<()> {
+    note_columns();
     let a = app();
     // Style 0x100 is SS_NOTIFY: the host must not be transparent to the mouse.
     let host = child(a.main, w!("STATIC"), WS_CLIPCHILDREN.0 | 0x100)?;
@@ -233,6 +245,7 @@ fn focus_view() {
 }
 
 fn destroy_tab(tab: &Tab) {
+    columns::forget(tab.id);
     // SAFETY: each tab is destroyed once, after being removed from the state.
     unsafe {
         let _ = tab.browser.Unadvise(tab.cookie);
@@ -535,6 +548,8 @@ fn command(id: u16) -> Result<()> {
             let _ = unsafe { SetFocus(Some(panel.address)) };
         }
         ADD_SHORTCUT => add_shortcut(p, panel.active)?,
+        SESSION_SAVE => workspace::save(a.main)?,
+        SESSION_LOAD => workspace::load(a.main)?,
         SHORTCUT_BAR => {
             bar::set_visible(!bar::visible());
             layout();
@@ -642,16 +657,20 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
             if code == TCN_SELCHANGE {
                 if let Some(p) = app().panels.iter().position(|p| p.strip == from) {
                     let i = send(from, TCM_GETCURSEL, 0, 0).max(0) as usize;
+                    note_columns(); // of the tab being left
                     update(|a| {
                         a.panels[p].active = i;
                         a.focus = p;
                     });
                     layout();
-                    refresh(app().panels[p].tabs[i].id);
+                    let tab = app().panels[p].tabs[i].clone();
+                    columns::arrived(p, tab.id, &tab.browser);
+                    refresh(tab.id);
                 }
             }
         }
         WM_CLOSE => {
+            note_columns();
             let mut panels = Vec::new();
             update(|a| panels = std::mem::take(&mut a.panels));
             panels.iter().flat_map(|p| &p.tabs).for_each(destroy_tab);
@@ -754,6 +773,7 @@ pub fn run() -> Result<()> {
         send(bar, WM_SETFONT, font.0 as usize, 1);
         skin::subclass(bar);
         bar::load(bar);
+        columns::load();
         let mut panels = Vec::new();
         for _ in 0..4 {
             let strip = child(main, w!("SysTabControl32"), 0)?;

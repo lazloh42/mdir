@@ -40,6 +40,8 @@ pub const COPY_NEXT: u16 = 16;
 pub const MOVE_NEXT: u16 = 17;
 pub const ADD_SHORTCUT: u16 = 18;
 pub const SHORTCUT_BAR: u16 = 19;
+pub const SESSION_SAVE: u16 = 26;
+pub const SESSION_LOAD: u16 = 27;
 pub const THEME_AUTO: u16 = 20;
 pub const THEME_LIGHT: u16 = 21;
 pub const THEME_DARK: u16 = 22;
@@ -157,6 +159,9 @@ pub fn create(themes: &[String]) -> Result<HMENU> {
     ITEMS.with_borrow_mut(Vec::clear);
     let names: Vec<PCWSTR> = LAYOUTS.iter().map(|l| l.0).collect();
     let layouts = list(LAYOUT, &names)?;
+    separator(layouts)?;
+    add(layouts, SESSION_SAVE as usize, MF_STRING, wide(w!("Save layout to file...")), Kind::Entry)?;
+    add(layouts, SESSION_LOAD as usize, MF_STRING, wide(w!("Load layout from file...")), Kind::Entry)?;
     let commands = list(NEW_TAB, &[])?;
     for (id, text, ..) in COMMANDS {
         add(commands, id as usize, MF_STRING, wide(text), Kind::Entry)?;

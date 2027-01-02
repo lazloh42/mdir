@@ -569,7 +569,13 @@ pub fn control_color(dc: HDC) -> LRESULT {
 }
 
 fn pick(owner: HWND, save_as: bool) -> Result<PathBuf> {
-    let filter = [COMDLG_FILTERSPEC { pszName: w!("Theme files (*.theme)"), pszSpec: w!("*.theme") }];
+    let kind = COMDLG_FILTERSPEC { pszName: w!("Theme files (*.theme)"), pszSpec: w!("*.theme") };
+    pick_file(owner, save_as, kind, w!("theme"))
+}
+
+/// Show the Open or Save dialog for one kind of file.
+pub fn pick_file(owner: HWND, save_as: bool, kind: COMDLG_FILTERSPEC, extension: PCWSTR) -> Result<PathBuf> {
+    let filter = [kind];
     // SAFETY: COM is initialised; the returned string is freed exactly once.
     unsafe {
         let dialog: IFileDialog = if save_as {
@@ -578,7 +584,7 @@ fn pick(owner: HWND, save_as: bool) -> Result<PathBuf> {
             CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)?
         };
         dialog.SetFileTypes(&filter)?;
-        dialog.SetDefaultExtension(w!("theme"))?;
+        dialog.SetDefaultExtension(extension)?;
         dialog.SetOptions(dialog.GetOptions()? | FOS_FORCEFILESYSTEM)?;
         dialog.Show(Some(owner))?;
         let raw = dialog.GetResult()?.GetDisplayName(SIGDN_FILESYSPATH)?;
@@ -588,7 +594,7 @@ fn pick(owner: HWND, save_as: bool) -> Result<PathBuf> {
     }
 }
 
-fn warn(owner: HWND, text: &str) {
+pub fn warn(owner: HWND, text: &str) {
     let text = HSTRING::from(text);
     // SAFETY: the HSTRING outlives the call.
     unsafe { MessageBoxW(Some(owner), PCWSTR(text.as_ptr()), w!("Theme"), MB_ICONWARNING) };
