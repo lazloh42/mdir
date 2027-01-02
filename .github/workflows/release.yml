@@ -1,0 +1,60 @@
+# Builds the app on GitHub and publishes a release whenever the version
+# number in Cargo.toml changes. No binaries are stored in the repository.
+name: Release
+
+on:
+  push:
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0        # full history and tags, for the release notes
+
+      - name: Read version from Cargo.toml
+        id: ver
+        shell: pwsh
+        run: |
+          $pkg = (cargo metadata --no-deps --format-version 1 | ConvertFrom-Json).packages[0]
+          $tag = "v$($pkg.version)"
+          $new = if (git tag -l $tag) { "false" } else { "true" }
+          "name=$($pkg.name)"   >> $env:GITHUB_OUTPUT
+          "version=$($pkg.version)" >> $env:GITHUB_OUTPUT
+          "tag=$tag"            >> $env:GITHUB_OUTPUT
+          "new=$new"            >> $env:GITHUB_OUTPUT
+          Write-Host "Version $($pkg.version), new release: $new"
+
+      - name: Test
+        if: steps.ver.outputs.new == 'true'
+        run: cargo test --release
+
+      - name: Build
+        if: steps.ver.outputs.new == 'true'
+        run: cargo build --release
+
+      - name: Publish release
+        if: steps.ver.outputs.new == 'true'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NAME: ${{ steps.ver.outputs.name }}
+          VERSION: ${{ steps.ver.outputs.version }}
+          TAG: ${{ steps.ver.outputs.tag }}
+        run: |
+          # Notes = every commit message since the previous version tag
+          $prev = git tag --list "v*" --sort=-v:refname | Select-Object -First 1
+          $range = if ($prev) { "$prev..HEAD" } else { "HEAD" }
+          git log $range --no-merges --format="- %s (%h)%n%w(0,2,2)%b" | Set-Content notes.md -Encoding utf8
+          $exe = "$env:NAME-$env:VERSION.exe"
+          Copy-Item "target/release/$env:NAME.exe" $exe
+          gh release create $env:TAG $exe --title "Version $env:VERSION" --notes-file notes.md --target $env:GITHUB_SHA

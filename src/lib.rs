@@ -602,6 +602,7 @@ pub fn run() -> Result<()> {
             lpfnWndProc: Some(wndproc),
             hInstance: instance,
             hCursor: LoadCursorW(None, IDC_ARROW)?,
+            hIcon: LoadIconW(Some(instance), PCWSTR(1 as *const u16)).unwrap_or_default(),
             lpszClassName: w!("ExplorerPanels"),
             ..Default::default()
         };
