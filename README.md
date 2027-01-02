@@ -31,6 +31,10 @@
 | Up | `Alt+Up` |
 | Copy selection to the next panel | `Ctrl+Shift+C` |
 | Move selection to the next panel | `Ctrl+Shift+V` |
+| Next tab in the panel | `Ctrl+Tab` |
+| Previous tab in the panel | `Ctrl+Shift+Tab` |
+| Next panel | `Tab` |
+| Previous panel | `Shift+Tab` |
 | Refresh | `F5` |
 | Full screen | `F11` |
 
