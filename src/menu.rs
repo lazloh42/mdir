@@ -15,18 +15,18 @@ pub type Cell12 = (i32, i32, i32, i32);
 
 /// Every panel arrangement, in menu and button order.
 pub const LAYOUTS: [(PCWSTR, &[Cell12]); 12] = [
-    (w!("Single panel\tCtrl+1"), &[(0, 0, 12, 12)]),
-    (w!("Two side by side\tCtrl+2"), &[(0, 0, 6, 12), (6, 0, 6, 12)]),
-    (w!("Two top and bottom\tCtrl+3"), &[(0, 0, 12, 6), (0, 6, 12, 6)]),
-    (w!("3 columns\tCtrl+4"), &[(0, 0, 4, 12), (4, 0, 4, 12), (8, 0, 4, 12)]),
-    (w!("3 rows\tCtrl+5"), &[(0, 0, 12, 4), (0, 4, 12, 4), (0, 8, 12, 4)]),
-    (w!("2 on top, 1 below\tCtrl+6"), &[(0, 0, 6, 6), (6, 0, 6, 6), (0, 6, 12, 6)]),
-    (w!("1 on top, 2 below\tCtrl+7"), &[(0, 0, 12, 6), (0, 6, 6, 6), (6, 6, 6, 6)]),
-    (w!("1 left, 2 rows right\tCtrl+8"), &[(0, 0, 6, 12), (6, 0, 6, 6), (6, 6, 6, 6)]),
-    (w!("2 rows left, 1 right\tCtrl+9"), &[(0, 0, 6, 6), (0, 6, 6, 6), (6, 0, 6, 12)]),
+    (w!("Single panel"), &[(0, 0, 12, 12)]),
+    (w!("Two side by side"), &[(0, 0, 6, 12), (6, 0, 6, 12)]),
+    (w!("Two top and bottom"), &[(0, 0, 12, 6), (0, 6, 12, 6)]),
+    (w!("3 columns"), &[(0, 0, 4, 12), (4, 0, 4, 12), (8, 0, 4, 12)]),
+    (w!("3 rows"), &[(0, 0, 12, 4), (0, 4, 12, 4), (0, 8, 12, 4)]),
+    (w!("2 on top, 1 below"), &[(0, 0, 6, 6), (6, 0, 6, 6), (0, 6, 12, 6)]),
+    (w!("1 on top, 2 below"), &[(0, 0, 12, 6), (0, 6, 6, 6), (6, 6, 6, 6)]),
+    (w!("1 left, 2 rows right"), &[(0, 0, 6, 12), (6, 0, 6, 6), (6, 6, 6, 6)]),
+    (w!("2 rows left, 1 right"), &[(0, 0, 6, 6), (0, 6, 6, 6), (6, 0, 6, 12)]),
     (w!("4 columns"), &[(0, 0, 3, 12), (3, 0, 3, 12), (6, 0, 3, 12), (9, 0, 3, 12)]),
     (w!("4 rows"), &[(0, 0, 12, 3), (0, 3, 12, 3), (0, 6, 12, 3), (0, 9, 12, 3)]),
-    (w!("2 x 2 grid\tCtrl+0"), &[(0, 0, 6, 6), (6, 0, 6, 6), (0, 6, 6, 6), (6, 6, 6, 6)]),
+    (w!("2 x 2 grid"), &[(0, 0, 6, 6), (6, 0, 6, 6), (0, 6, 6, 6), (6, 6, 6, 6)]),
 ];
 
 // Command ids.
@@ -62,8 +62,8 @@ const COMMANDS: [(u16, PCWSTR, ACCEL_VIRT_FLAGS, u16); 7] = [
     (BACK, w!("Back\tAlt+Left"), FALT, VK_LEFT.0),
     (FORWARD, w!("Forward\tAlt+Right"), FALT, VK_RIGHT.0),
     (UP, w!("Up\tAlt+Up"), FALT, VK_UP.0),
-    (ADDRESS, w!("Address\tCtrl+L"), FCONTROL, b'L' as u16),
-    (COPY_NEXT, w!("Copy to next panel\tF6"), ACCEL_VIRT_FLAGS(0), VK_F6.0),
+    (ADDRESS, w!("Address\tF6"), ACCEL_VIRT_FLAGS(0), VK_F6.0),
+    (COPY_NEXT, w!("Copy to next panel\tCtrl+F6"), FCONTROL, VK_F6.0),
 ];
 
 enum Kind {
@@ -184,10 +184,6 @@ pub fn accelerators() -> Result<HACCEL> {
         .iter()
         .map(|&(cmd, _, flags, key)| ACCEL { fVirt: flags | FVIRTKEY, key, cmd })
         .collect();
-    // Ctrl+1 to Ctrl+9 pick the first nine layouts, Ctrl+0 the 2 x 2 grid.
-    for (digit, layout) in (b'1'..=b'9').zip(0..).chain([(b'0', 11)]) {
-        keys.push(ACCEL { fVirt: FCONTROL | FVIRTKEY, key: digit as u16, cmd: LAYOUT + layout });
-    }
     keys.push(ACCEL { fVirt: FVIRTKEY, key: VK_F5.0, cmd: REFRESH });
     keys.push(ACCEL { fVirt: FVIRTKEY, key: VK_F11.0, cmd: FULL_SCREEN });
     // SAFETY: Windows copies the slice.

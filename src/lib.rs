@@ -407,6 +407,18 @@ fn go_to_address(p: usize) -> Result<()> {
     unsafe { panel.tabs[panel.active].browser.BrowseToIDList(pidl.0, SBSP_ABSOLUTE) }
 }
 
+/// Mouse button 4 goes back, button 5 forward.
+fn mouse_navigate(p: usize, button: u16) {
+    update(|a| a.focus = p);
+    focus_view();
+    let a = app();
+    let panel = &a.panels[p];
+    let flags = if button == XBUTTON1 { SBSP_NAVIGATEBACK } else { SBSP_NAVIGATEFORWARD };
+    // SAFETY: relative navigation takes no ID list. It fails harmlessly
+    // when there is nowhere to go.
+    let _ = unsafe { panel.tabs[panel.active].browser.BrowseToIDList(std::ptr::null(), flags) };
+}
+
 fn command(id: u16) -> Result<()> {
     let a = app();
     let p = a.focus;
@@ -671,6 +683,20 @@ pub fn run() -> Result<()> {
                 update(|a| a.focus = p);
             }
             let a = app();
+            // The side buttons of a mouse go back and forward in the panel under it.
+            if matches!(msg.message, WM_XBUTTONDOWN | WM_XBUTTONUP | WM_XBUTTONDBLCLK) {
+                let under = a.panels.iter().position(|p| {
+                    msg.hwnd == p.strip
+                        || msg.hwnd == p.address
+                        || p.tabs.iter().any(|t| msg.hwnd == t.host || IsChild(t.host, msg.hwnd).as_bool())
+                });
+                if let Some(p) = under {
+                    if msg.message == WM_XBUTTONUP {
+                        mouse_navigate(p, (msg.wParam.0 >> 16) as u16);
+                    }
+                    continue;
+                }
+            }
             let Some(panel) = a.panels.get(a.focus) else {
                 DispatchMessageW(&msg);
                 continue;
