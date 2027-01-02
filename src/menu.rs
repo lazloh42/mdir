@@ -37,6 +37,7 @@ pub const FORWARD: u16 = 13;
 pub const UP: u16 = 14;
 pub const ADDRESS: u16 = 15;
 pub const COPY_NEXT: u16 = 16;
+pub const MOVE_NEXT: u16 = 17;
 pub const THEME_AUTO: u16 = 20;
 pub const THEME_LIGHT: u16 = 21;
 pub const THEME_DARK: u16 = 22;
@@ -56,14 +57,17 @@ pub const GROUP_BY: u16 = 430;
 pub const GROUP_UP: u16 = 438;
 pub const GROUP_DOWN: u16 = 439;
 
-const COMMANDS: [(u16, PCWSTR, ACCEL_VIRT_FLAGS, u16); 7] = [
+const CTRL_SHIFT: ACCEL_VIRT_FLAGS = ACCEL_VIRT_FLAGS(FCONTROL.0 | FSHIFT.0);
+
+const COMMANDS: [(u16, PCWSTR, ACCEL_VIRT_FLAGS, u16); 8] = [
     (NEW_TAB, w!("New tab\tCtrl+T"), FCONTROL, b'T' as u16),
     (CLOSE_TAB, w!("Close tab\tCtrl+W"), FCONTROL, b'W' as u16),
     (BACK, w!("Back\tAlt+Left"), FALT, VK_LEFT.0),
     (FORWARD, w!("Forward\tAlt+Right"), FALT, VK_RIGHT.0),
     (UP, w!("Up\tAlt+Up"), FALT, VK_UP.0),
     (ADDRESS, w!("Address\tF6"), ACCEL_VIRT_FLAGS(0), VK_F6.0),
-    (COPY_NEXT, w!("Copy to next panel\tCtrl+F6"), FCONTROL, VK_F6.0),
+    (COPY_NEXT, w!("Copy to next panel\tCtrl+Shift+C"), CTRL_SHIFT, b'C' as u16),
+    (MOVE_NEXT, w!("Move to next panel\tCtrl+Shift+V"), CTRL_SHIFT, b'V' as u16),
 ];
 
 enum Kind {

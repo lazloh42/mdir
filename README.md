@@ -29,7 +29,8 @@
 | Edit the address | `F6`, or double-click the address bar to select it all |
 | Back / Forward | Side mouse buttons, or `Alt+Left` / `Alt+Right` |
 | Up | `Alt+Up` |
-| Copy selection to the next panel | `Ctrl+F6` |
+| Copy selection to the next panel | `Ctrl+Shift+C` |
+| Move selection to the next panel | `Ctrl+Shift+V` |
 | Refresh | `F5` |
 | Full screen | `F11` |
 

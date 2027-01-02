@@ -370,9 +370,10 @@ fn layout() {
     }
 }
 
-/// Copy the selection in panel `p` to the folder open in the next visible panel.
+/// Copy (or move) the selection in panel `p` to the folder open in the next
+/// visible panel.
 /// Windows shows progress, asks before overwriting and handles elevation.
-fn copy_to_next(p: usize) -> Result<()> {
+fn send_to_next(p: usize, move_items: bool) -> Result<()> {
     let a = app();
     let visible = LAYOUTS[a.layout].1.len();
     if visible < 2 {
@@ -391,7 +392,11 @@ fn copy_to_next(p: usize) -> Result<()> {
         let op: IFileOperation = CoCreateInstance(&FileOperation, None, CLSCTX_ALL)?;
         op.SetOwnerWindow(a.main)?;
         op.SetOperationFlags(FOF_ALLOWUNDO)?;
-        op.CopyItems(&selection, &folder)?;
+        if move_items {
+            op.MoveItems(&selection, &folder)?;
+        } else {
+            op.CopyItems(&selection, &folder)?;
+        }
         op.PerformOperations()
     }
 }
@@ -445,7 +450,8 @@ fn command(id: u16) -> Result<()> {
             // SAFETY: our own control.
             let _ = unsafe { SetFocus(Some(panel.address)) };
         }
-        COPY_NEXT => copy_to_next(p)?,
+        COPY_NEXT => send_to_next(p, false)?,
+        MOVE_NEXT => send_to_next(p, true)?,
         THEME_AUTO..=THEME_DARK => {
             let modes = [Mode::Auto, Mode::Light, Mode::Dark];
             skin::set_mode(modes[(id - THEME_AUTO) as usize]);
