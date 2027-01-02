@@ -6,6 +6,7 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 
 mod bar;
+mod columns;
 mod menu;
 mod shortcuts;
 mod skin;
@@ -113,6 +114,13 @@ impl Pidl {
     }
 }
 
+/// The panel and tab with this id.
+fn find_tab(id: usize) -> Option<(usize, Tab)> {
+    let panels = app().panels;
+    let mut all = panels.iter().enumerate().flat_map(|(p, panel)| panel.tabs.iter().map(move |t| (p, t)));
+    all.find(|(_, t)| t.id == id).map(|(p, t)| (p, t.clone()))
+}
+
 #[implement(IExplorerBrowserEvents)]
 struct Events {
     main: HWND,
@@ -121,6 +129,9 @@ struct Events {
 
 impl IExplorerBrowserEvents_Impl for Events_Impl {
     fn OnNavigationPending(&self, _: *const ITEMIDLIST) -> Result<()> {
+        if let Some((p, tab)) = find_tab(self.tab) {
+            columns::leaving(p, tab.id, &tab.browser);
+        }
         Ok(())
     }
     fn OnViewCreated(&self, view: Ref<'_, IShellView>) -> Result<()> {
@@ -618,7 +629,12 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
             menu::draw(unsafe { &*(lparam.0 as *const DRAWITEMSTRUCT) });
             return LRESULT(1);
         }
-        WM_NAVIGATED => refresh(wparam.0),
+        WM_NAVIGATED => {
+            if let Some((p, tab)) = find_tab(wparam.0) {
+                columns::arrived(p, tab.id, &tab.browser);
+            }
+            refresh(wparam.0);
+        }
         WM_NOTIFY => {
             // SAFETY: for WM_NOTIFY, lparam points to an NMHDR sent by our control.
             let header = unsafe { &*(lparam.0 as *const NMHDR) };
